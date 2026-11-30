@@ -1,0 +1,26 @@
+"""Database connection and the run log (one row per stage per run)."""
+import psycopg
+
+from .config import settings
+
+
+def connect() -> psycopg.Connection:
+    return psycopg.connect(host=settings.pg_host, port=settings.pg_port, dbname=settings.pg_db,
+                           user=settings.pg_user, password=settings.pg_password)
+
+
+def log_stage_start(conn, run_id, stage: str, source_commit: str | None = None) -> None:
+    conn.execute(
+        "INSERT INTO meta.pipeline_run_log (run_id, stage, source_commit, status) VALUES (%s, %s, %s, 'running')",
+        (run_id, stage, source_commit))
+    conn.commit()
+
+
+def log_stage_end(conn, run_id, stage: str, status: str, error: str | None = None, **counts) -> None:
+    """status: success / failed / skipped. counts: source_commit, files_checked, files_changed, rows_read, ..."""
+    sets = ", ".join(f"{k} = %({k})s" for k in counts)
+    conn.execute(
+        f"UPDATE meta.pipeline_run_log SET finished_at = now(), status = %(status)s, error_message = %(error)s"
+        f"{', ' + sets if sets else ''} WHERE run_id = %(run_id)s AND stage = %(stage)s",
+        {"run_id": run_id, "stage": stage, "status": status, "error": error, **counts})
+    conn.commit()

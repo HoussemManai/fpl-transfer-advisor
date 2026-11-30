@@ -1,0 +1,126 @@
+"""
+Extract stage.
+
+1. Sync a local Git checkout of the source (only the season folder).
+2. Hash every tracked file and compare with meta.pipeline_state.
+3. Copy only new or changed files into the raw layer, unchanged, under the source commit,
+   together with a manifest. Writes are atomic: temp file first, then rename.
+
+The state table is updated only after the whole run succeeds (see commit_state),
+so a failed run is simply redone next time.
+"""
+import hashlib
+import json
+import logging
+import os
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, asdict
+from pathlib import Path
+
+from .config import settings
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class ChangedFile:
+    path: str          # relative to the season folder, e.g. "By Gameweek/GW11/player_gameweek_stats.csv"
+    sha256: str
+    rows: int
+    is_new: bool       # first time seen (True) or changed since last run (False)
+
+
+def _git(args: list[str], cwd: Path | None = None) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def sync_source(retries: int = 3) -> str:
+    """Clone or update the source checkout. Returns the commit SHA. Retries on network errors."""
+    src = settings.source_dir
+    for attempt in range(1, retries + 1):
+        try:
+            if not (src / ".git").exists():
+                src.parent.mkdir(parents=True, exist_ok=True)
+                _git(["clone", "--depth", "1", "--filter=blob:none", "--sparse", settings.source_repo, str(src)])
+                _git(["sparse-checkout", "set", f"data/{settings.season}"], cwd=src)
+            else:
+                _git(["fetch", "--depth", "1", "origin"], cwd=src)
+                _git(["reset", "--hard", "FETCH_HEAD"], cwd=src)
+            return _git(["rev-parse", "HEAD"], cwd=src)
+        except subprocess.CalledProcessError as err:
+            if attempt == retries:
+                raise RuntimeError(f"source sync failed after {retries} attempts: {err.stderr.strip()}") from err
+            wait = 2 ** attempt
+            log.warning("source sync failed (attempt %s/%s), retrying in %ss", attempt, retries, wait)
+            time.sleep(wait)
+
+
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def count_rows(path: Path) -> int:
+    with open(path, "rb") as f:
+        return max(sum(1 for _ in f) - 1, 0)   # minus the header line
+
+
+def detect_changes(current: dict[str, str], previous: dict[str, str]) -> list[str]:
+    """Files whose hash is new or different. Pure function, so it is easy to test."""
+    return sorted(p for p, h in current.items() if previous.get(p) != h)
+
+
+def load_state(conn) -> dict[str, str]:
+    return dict(conn.execute("SELECT source_path, last_sha256 FROM meta.pipeline_state").fetchall())
+
+
+def copy_atomic(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)        # rename is atomic: no half-written files in the raw layer
+
+
+def extract(conn, commit_sha: str) -> tuple[list[ChangedFile], int]:
+    """Copy new/changed files to the raw layer. Returns (changed files, number of files checked)."""
+    season_dir = settings.source_dir / "data" / settings.season
+    current = {}
+    for rel in settings.tracked_files():
+        f = season_dir / rel
+        if f.exists():
+            current[rel] = sha256_of(f)
+    previous = load_state(conn)
+    changed_paths = detect_changes(current, previous)
+
+    raw_commit_dir = settings.raw_dir / f"commit={commit_sha[:12]}"
+    changed = []
+    for rel in changed_paths:
+        copy_atomic(season_dir / rel, raw_commit_dir / rel)
+        changed.append(ChangedFile(rel, current[rel], count_rows(season_dir / rel), rel not in previous))
+
+    if changed:
+        manifest = {"source_repo": settings.source_repo, "commit": commit_sha, "season": settings.season,
+                    "files": [asdict(c) for c in changed]}
+        tmp = raw_commit_dir / "_manifest.json.tmp"
+        tmp.write_text(json.dumps(manifest, indent=2))
+        os.replace(tmp, raw_commit_dir / "_manifest.json")
+    return changed, len(current)
+
+
+def commit_state(conn, changed: list[ChangedFile], commit_sha: str) -> None:
+    """Move the watermark: remember the new hashes. Called only after the whole run succeeded.
+    A changed file is never frozen, so a rewritten old gameweek is automatically reopened."""
+    with conn.transaction():
+        for c in changed:
+            conn.execute(
+                """INSERT INTO meta.pipeline_state (source_path, last_sha256, last_commit_sha, last_processed_at, is_frozen)
+                   VALUES (%s, %s, %s, now(), FALSE)
+                   ON CONFLICT (source_path) DO UPDATE
+                   SET last_sha256 = EXCLUDED.last_sha256, last_commit_sha = EXCLUDED.last_commit_sha,
+                       last_processed_at = now(), is_frozen = FALSE""",
+                (c.path, c.sha256, commit_sha))

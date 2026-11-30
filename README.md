@@ -48,6 +48,17 @@ docker compose ps             # should show fpl-postgres as "healthy"
 
 On the first start, `sql/init/01_schemas.sql` creates the schemas `meta`, `silver` and `gold`, and the bookkeeping tables `meta.pipeline_state`, `meta.pipeline_run_log` and `meta.quarantine_records`.
 
+## Run the pipeline
+
+```bash
+pip install -r requirements.txt
+python -m ingestion run       # fetch the source, copy new/changed files to the raw layer
+python -m ingestion status    # last runs and how many files are tracked
+python -m pytest -q           # tests
+```
+
+**What a run does so far (extract stage):** it updates a local Git checkout of the source (only the 2026-27 season), hashes every tracked file and compares the hashes with `meta.pipeline_state`. Only new or changed files are copied, unchanged, into `data/raw/season=2026-2027/commit=<sha>/`, with a `_manifest.json`. A run with no changes is logged as `skipped`. The state (watermark) is updated only after the run succeeds, so a failed run is simply redone next time.
+
 ## Run the Week 1 feasibility tests
 
 ```bash
