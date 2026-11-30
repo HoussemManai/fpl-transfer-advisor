@@ -14,7 +14,7 @@ Step-by-step flow, from new data to the verdict: [docs/flow.png](docs/flow.png)
 
 | Phase | State |
 |---|---|
-| Week 1: Design and feasibility tests | ✅ done ([plan](docs/capstone_week1_fpl.md)) |
+| Week 1: Design and feasibility tests | ✅ done ([plan](docs/capstone_week1_fpl.md), [user research](docs/user_research.md)) |
 | Week 2: Ingestion, raw and clean layers | 🔄 in progress |
 | Week 3: dbt models, projections, Airflow, tests | ⏳ |
 | Week 4: Streamlit app and documentation | ⏳ |
@@ -26,7 +26,8 @@ The source rewrites past gameweeks after publishing them (the GW11 file changed 
 ## Repository structure
 
 ```
-docs/        Week 1 plan, full reference, architecture and flow diagrams
+docs/        Week 1 plan, user research, full reference, architecture and flow diagrams
+sql/init/    database schemas and bookkeeping tables (run on first start)
 scripts/     Week 1 feasibility tests (exploration, backtest, transfer example)
 ingestion/   download, hashing, validation, quarantine      (Week 2)
 dbt/         clean and curated models, tests, snapshots      (Week 3)
@@ -34,6 +35,18 @@ airflow/     DAGs scheduled from the FPL deadlines           (Week 3)
 app/         Streamlit dashboard                             (Week 4)
 tests/       pytest tests                                    (Weeks 2–3)
 ```
+
+## Start the database
+
+Needs Docker Desktop.
+
+```bash
+cp .env.example .env          # then change the password in .env
+docker compose up -d          # starts Postgres on localhost:5433
+docker compose ps             # should show fpl-postgres as "healthy"
+```
+
+On the first start, `sql/init/01_schemas.sql` creates the schemas `meta`, `silver` and `gold`, and the bookkeeping tables `meta.pipeline_state`, `meta.pipeline_run_log` and `meta.quarantine_records`.
 
 ## Run the Week 1 feasibility tests
 

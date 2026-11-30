@@ -1,0 +1,18 @@
+# One command to start the database: docker compose up -d
+services:
+  postgres:
+    image: postgres:16
+    container_name: fpl-postgres
+    env_file: .env
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"   # 5433 on your Mac, so it never clashes with another local Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data          # data survives restarts
+      - ./sql/init:/docker-entrypoint-initdb.d:ro # runs once, on the first start
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  pgdata:

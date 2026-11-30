@@ -1,0 +1,44 @@
+-- Layers of the warehouse.
+-- Raw files live on disk (data/raw/), not in Postgres.
+CREATE SCHEMA IF NOT EXISTS meta;    -- pipeline bookkeeping: state, run log, quarantine
+CREATE SCHEMA IF NOT EXISTS silver;  -- clean, typed, Premier League only (loaded by Python)
+CREATE SCHEMA IF NOT EXISTS gold;    -- curated tables for the dashboard (built by dbt)
+
+-- One row per source file: what was processed last, so only changed files are reprocessed.
+CREATE TABLE IF NOT EXISTS meta.pipeline_state (
+    source_path        TEXT PRIMARY KEY,          -- e.g. 'By Gameweek/GW11/player_gameweek_stats.csv'
+    last_sha256        TEXT NOT NULL,             -- hash of the last processed version
+    last_commit_sha    TEXT NOT NULL,             -- source commit it came from
+    last_processed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    is_frozen          BOOLEAN NOT NULL DEFAULT FALSE  -- finalised gameweek, no longer re-checked
+);
+
+-- One row per stage per run: what happened, how many rows, did it fail.
+CREATE TABLE IF NOT EXISTS meta.pipeline_run_log (
+    run_id            UUID NOT NULL,
+    stage             TEXT NOT NULL,              -- extract / validate / load / transform / test
+    source_commit     TEXT,
+    started_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at       TIMESTAMPTZ,
+    status            TEXT NOT NULL CHECK (status IN ('running', 'success', 'failed', 'skipped')),
+    files_checked     INT DEFAULT 0,
+    files_changed     INT DEFAULT 0,
+    rows_read         INT DEFAULT 0,
+    rows_valid        INT DEFAULT 0,
+    rows_quarantined  INT DEFAULT 0,
+    rows_written      INT DEFAULT 0,
+    error_message     TEXT,
+    PRIMARY KEY (run_id, stage)
+);
+
+-- Rows that failed validation, kept for investigation instead of entering the clean layer.
+CREATE TABLE IF NOT EXISTS meta.quarantine_records (
+    id              BIGSERIAL PRIMARY KEY,
+    run_id          UUID NOT NULL,
+    source_file     TEXT NOT NULL,
+    commit_sha      TEXT,
+    failed_rule     TEXT NOT NULL,
+    row_data        JSONB NOT NULL,              -- the original row, unchanged
+    quarantined_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_quarantine_run ON meta.quarantine_records (run_id);
