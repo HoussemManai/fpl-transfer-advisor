@@ -1,0 +1,34 @@
+name: fpl_transfer_advisor
+version: "1.0.0"
+profile: fpl
+
+flags:
+  send_anonymous_usage_stats: false
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  half_life_gws: 3          # form weighting: a gameweek counts half as much every 3 gameweeks back
+  horizon_gws: 3            # projections for the next 3 gameweeks
+  home_factor: 1.10         # home teams create ~10% more xG (and away teams concede ~10% more)
+  fixture_mult_min: 0.6     # limits for the fixture multiplier
+  fixture_mult_max: 1.6
+
+models:
+  fpl_transfer_advisor:
+    staging:
+      +materialized: view
+    intermediate:
+      +materialized: table
+    marts:
+      +materialized: table
+
+seeds:
+  fpl_transfer_advisor:
+    scoring_rules:
+      +column_types:
+        position: text

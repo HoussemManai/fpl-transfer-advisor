@@ -1,0 +1,5 @@
+position,appearance_pts,goal_pts,assist_pts,clean_sheet_pts,defcon_threshold,defcon_pts,conceded_penalty_per_goal,points_per_save
+Goalkeeper,2,6,3,4,,0,0.5,0.333
+Defender,2,6,3,4,10,2,0.5,0
+Midfielder,2,5,3,1,12,2,0,0
+Forward,2,4,3,0,12,2,0,0

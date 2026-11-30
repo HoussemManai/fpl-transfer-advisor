@@ -5,8 +5,9 @@ from .config import settings
 
 
 def connect() -> psycopg.Connection:
+    # every session in UTC, like the FPL deadlines (the dashboard converts to local time)
     return psycopg.connect(host=settings.pg_host, port=settings.pg_port, dbname=settings.pg_db,
-                           user=settings.pg_user, password=settings.pg_password)
+                           user=settings.pg_user, password=settings.pg_password, options="-c TimeZone=UTC")
 
 
 def log_stage_start(conn, run_id, stage: str, source_commit: str | None = None) -> None:

@@ -30,7 +30,7 @@ docs/        Week 1 plan, user research, full reference, architecture and flow d
 sql/init/    database schemas and bookkeeping tables (run on first start)
 scripts/     Week 1 feasibility tests (exploration, backtest, transfer example)
 ingestion/   extract, validation, quarantine, silver load   (Week 2)
-dbt/         clean and curated models, tests, snapshots      (Week 3)
+dbt/         gold models, scoring rules, tests              (Week 2)
 airflow/     DAGs scheduled from the FPL deadlines           (Week 3)
 app/         Streamlit dashboard                             (Week 4)
 tests/       pytest tests                                    (Weeks 2–3)
@@ -54,6 +54,7 @@ On the first start, `sql/init/01_schemas.sql` creates the schemas `meta`, `silve
 pip install -r requirements.txt
 python -m ingestion run          # one run: only new or changed source files
 python -m ingestion run --full   # reprocess every file (first load, or after fixing a bug)
+python -m ingestion transform    # only rebuild the gold layer (dbt models + tests)
 python -m ingestion status       # last runs, rows loaded and quarantined
 python -m pytest -q              # tests
 ```
@@ -66,9 +67,32 @@ python -m pytest -q              # tests
    - a row that breaks a rule goes to `meta.quarantine_records` with the rule it failed, and the rest continues;
    - if more than 5% of a file fails (20% for shots, where about 12% have no player), the run stops.
    Good rows are upserted into the `silver` tables, one transaction per file, so reruns never create duplicates.
-3. **Watermark.** `meta.pipeline_state` is updated only after every stage succeeded, so a failed run is simply redone next time.
+3. **Transform.** `dbt build` creates the curated (`gold`) layer and runs its tests (see below). This stage runs on every run, even without source changes, because the projection window moves when a deadline passes.
+4. **Watermark.** `meta.pipeline_state` is updated only after every stage succeeded, so a failed run is simply redone next time.
 
-Every stage writes a row to `meta.pipeline_run_log`.
+Every stage writes a row to `meta.pipeline_run_log` (times in UTC).
+
+### The gold layer (dbt)
+
+| Model | Grain | What it does |
+|---|---|---|
+| `stg_gameweek_window` | upcoming gameweek | The next 3 gameweeks whose deadline hasn't passed; form uses only gameweeks FPL marked finished |
+| `int_player_form` | player | Recency-weighted per-90 rates (half-life 3 gameweeks), expected minutes, points and minutes in the last 3 gameweeks |
+| `int_player_availability` | player × upcoming gameweek | FPL status plus injury news parsed into a return date ("Expected back 20 Dec") |
+| `int_team_strength` | team | Recency-weighted xG created and conceded per match, from our own player-match data |
+| `int_fixture_difficulty` | team × upcoming fixture | Attack and defence multipliers from the opponent's strength, with home advantage |
+| `mart_player_projection` | player × upcoming gameweek | Projected points split into routes (appearance, goals, assists, clean sheet, defensive contribution, saves, bonus, deductions) |
+| `mart_transfer_candidates` | player | Everything for the transfer decision: price, status, recent points, minutes trend, projections per gameweek, value per £m, rank in position |
+| `mart_fixture_ticker` | team × next 6 gameweeks | Fixture difficulty for the heatmap |
+| `fct_prediction_history` | player × target gameweek × data state | Projections saved before each deadline (incremental), to measure accuracy later |
+
+Scoring values (goal points, clean-sheet points, defensive-contribution thresholds) live in `dbt/seeds/scoring_rules.csv`, and the model settings (half-life, horizon, home factor) in `dbt/dbt_project.yml`, not in the SQL.
+
+**Tests:** dbt runs schema tests (unique and not-null keys, accepted positions, team-code relationships) and business-rule tests in `dbt/tests/` (availability between 0 and 1, injured players project 0, plausible projections, exactly 3 upcoming gameweeks, multipliers within limits, every team has a strength). `tests/test_gold_reconciliation.py` recomputes every player's projection independently in pandas and checks that it matches the SQL.
+
+**Design note:** the source's Elo columns are empty this season, so fixture difficulty uses team strength calculated from our own xG data. A dbt warning reports it if Elo is filled again.
+
+To run dbt by hand: `set -a; source .env; set +a; dbt build --project-dir dbt --profiles-dir dbt`
 
 ## Run the Week 1 feasibility tests
 

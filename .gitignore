@@ -14,3 +14,10 @@ data/
 .DS_Store
 .vscode/
 .idea/
+
+# dbt build output
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+logs/
+dbt/.user.yml

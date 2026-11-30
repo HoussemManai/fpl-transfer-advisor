@@ -3,7 +3,8 @@ Command line entry point.
 
     python -m ingestion run        # one pipeline run (only new or changed files)
     python -m ingestion run --full # reprocess every file (backfill)
-    python -m ingestion status    # last runs and state summary
+    python -m ingestion transform  # only rebuild the gold layer with dbt
+    python -m ingestion status     # last runs and state summary
 """
 import logging
 import sys
@@ -11,6 +12,7 @@ import uuid
 
 from . import extract as ex
 from . import load as ld
+from . import transform as tf
 from .db import connect, log_stage_end, log_stage_start
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s | %(message)s")
@@ -32,8 +34,8 @@ def run(full: bool = False) -> int:
 
         if not changed:
             log_stage_end(conn, run_id, "extract", "skipped", source_commit=commit, files_checked=checked, files_changed=0)
-            log.info("no changed files at commit %s, nothing to do", commit[:12])
-            return 0
+            log.info("no changed files at commit %s, nothing to load", commit[:12])
+            return transform(conn, run_id, commit)
 
         rows = sum(c.rows for c in changed)
         log_stage_end(conn, run_id, "extract", "success", source_commit=commit, files_checked=checked,
@@ -56,10 +58,24 @@ def run(full: bool = False) -> int:
         log.info("load: %s files, %s rows read, %s loaded, %s quarantined",
                  res.files_loaded, res.rows_read, res.rows_valid, res.rows_quarantined)
 
+        if transform(conn, run_id, commit) != 0:
+            log.error("watermark NOT moved: the next run retries these files")
+            return 1
+
         # The watermark moves only after the last stage succeeded.
         ex.commit_state(conn, changed, commit)
         log.info("run %s finished", run_id)
         return 0
+
+
+def transform(conn, run_id, commit) -> int:
+    """Build the gold layer with dbt (models + tests)."""
+    log_stage_start(conn, run_id, "transform", commit)
+    res = tf.run_dbt()
+    log_stage_end(conn, run_id, "transform", "success" if res.ok else "failed", source_commit=commit,
+                  error=None if res.ok else res.summary, rows_valid=res.passed, rows_quarantined=res.warned)
+    (log.info if res.ok else log.error)(res.summary)
+    return 0 if res.ok else 1
 
 
 def status() -> int:
@@ -82,5 +98,8 @@ if __name__ == "__main__":
         sys.exit(run(full="--full" in sys.argv))
     if cmd == "status":
         sys.exit(status())
-    print("usage: python -m ingestion [run [--full] | status]")
+    if cmd == "transform":
+        with connect() as c:
+            sys.exit(transform(c, uuid.uuid4(), None))
+    print("usage: python -m ingestion [run [--full] | transform | status]")
     sys.exit(2)

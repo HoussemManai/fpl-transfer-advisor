@@ -1,0 +1,22 @@
+version: 2
+
+sources:
+  - name: silver
+    schema: silver
+    description: Clean layer loaded by the Python ingestion (validated, typed, upserted).
+    tables:
+      - name: players
+      - name: teams
+        columns:
+          - name: elo
+            description: Empty in the source this season; fixture difficulty uses our own xG-based team strength.
+            tests:
+              - not_null:
+                  config:
+                    severity: warn   # warns (does not fail) so we notice if the source fills Elo again
+      - name: gameweeks
+      - name: team_history
+      - name: player_gameweek
+      - name: fixtures
+      - name: player_match
+      - name: shots

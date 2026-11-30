@@ -1,0 +1,51 @@
+version: 2
+
+models:
+  - name: dim_player
+    columns:
+      - name: player_id
+        tests: [unique, not_null]
+      - name: player_code
+        tests: [not_null]
+      - name: position
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['Goalkeeper', 'Defender', 'Midfielder', 'Forward']   # not GKP/DEF/MID/FWD as the README says
+
+  - name: dim_team
+    columns:
+      - name: team_code
+        tests: [unique, not_null]
+
+  - name: fct_player_gameweek
+    columns:
+      - name: team_code
+        tests:
+          - relationships:
+              arguments:
+                to: ref('dim_team')
+                field: team_code
+
+  - name: mart_player_projection
+    columns:
+      - name: projected_points
+        tests: [not_null]
+      - name: team_code
+        tests:
+          - relationships:          # fixtures link to team CODES (the README wrongly says team ids)
+              arguments:
+                to: ref('dim_team')
+                field: team_code
+
+  - name: mart_transfer_candidates
+    columns:
+      - name: player_id
+        tests: [unique, not_null]
+      - name: price
+        tests: [not_null]
+
+  - name: fct_prediction_history
+    columns:
+      - name: projected_points
+        tests: [not_null]
