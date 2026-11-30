@@ -86,29 +86,34 @@ def copy_atomic(src: Path, dst: Path) -> None:
     os.replace(tmp, dst)        # rename is atomic: no half-written files in the raw layer
 
 
-def extract(conn, commit_sha: str) -> tuple[list[ChangedFile], int]:
-    """Copy new/changed files to the raw layer. Returns (changed files, number of files checked)."""
+def raw_commit_dir(commit_sha: str) -> Path:
+    return settings.raw_dir / f"commit={commit_sha[:12]}"
+
+
+def extract(conn, commit_sha: str, full: bool = False) -> tuple[list[ChangedFile], int]:
+    """Copy new/changed files to the raw layer. Returns (changed files, number of files checked).
+    full=True ignores the state and reprocesses every file (backfill after a fix or for a new database)."""
     season_dir = settings.source_dir / "data" / settings.season
     current = {}
     for rel in settings.tracked_files():
         f = season_dir / rel
         if f.exists():
             current[rel] = sha256_of(f)
-    previous = load_state(conn)
+    previous = {} if full else load_state(conn)
     changed_paths = detect_changes(current, previous)
 
-    raw_commit_dir = settings.raw_dir / f"commit={commit_sha[:12]}"
+    commit_dir = raw_commit_dir(commit_sha)
     changed = []
     for rel in changed_paths:
-        copy_atomic(season_dir / rel, raw_commit_dir / rel)
+        copy_atomic(season_dir / rel, commit_dir / rel)
         changed.append(ChangedFile(rel, current[rel], count_rows(season_dir / rel), rel not in previous))
 
     if changed:
         manifest = {"source_repo": settings.source_repo, "commit": commit_sha, "season": settings.season,
                     "files": [asdict(c) for c in changed]}
-        tmp = raw_commit_dir / "_manifest.json.tmp"
+        tmp = commit_dir / "_manifest.json.tmp"
         tmp.write_text(json.dumps(manifest, indent=2))
-        os.replace(tmp, raw_commit_dir / "_manifest.json")
+        os.replace(tmp, commit_dir / "_manifest.json")
     return changed, len(current)
 
 

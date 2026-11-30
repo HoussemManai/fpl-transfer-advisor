@@ -29,7 +29,7 @@ The source rewrites past gameweeks after publishing them (the GW11 file changed 
 docs/        Week 1 plan, user research, full reference, architecture and flow diagrams
 sql/init/    database schemas and bookkeeping tables (run on first start)
 scripts/     Week 1 feasibility tests (exploration, backtest, transfer example)
-ingestion/   download, hashing, validation, quarantine      (Week 2)
+ingestion/   extract, validation, quarantine, silver load   (Week 2)
 dbt/         clean and curated models, tests, snapshots      (Week 3)
 airflow/     DAGs scheduled from the FPL deadlines           (Week 3)
 app/         Streamlit dashboard                             (Week 4)
@@ -52,12 +52,23 @@ On the first start, `sql/init/01_schemas.sql` creates the schemas `meta`, `silve
 
 ```bash
 pip install -r requirements.txt
-python -m ingestion run       # fetch the source, copy new/changed files to the raw layer
-python -m ingestion status    # last runs and how many files are tracked
-python -m pytest -q           # tests
+python -m ingestion run          # one run: only new or changed source files
+python -m ingestion run --full   # reprocess every file (first load, or after fixing a bug)
+python -m ingestion status       # last runs, rows loaded and quarantined
+python -m pytest -q              # tests
 ```
 
-**What a run does so far (extract stage):** it updates a local Git checkout of the source (only the 2026-27 season), hashes every tracked file and compares the hashes with `meta.pipeline_state`. Only new or changed files are copied, unchanged, into `data/raw/season=2026-2027/commit=<sha>/`, with a `_manifest.json`. A run with no changes is logged as `skipped`. The state (watermark) is updated only after the run succeeds, so a failed run is simply redone next time.
+**What a run does:**
+
+1. **Extract.** Updates a local Git checkout of the source (2026-27 season only), hashes every tracked file and compares the hashes with `meta.pipeline_state`. Only new or changed files are copied, unchanged, into `data/raw/season=2026-2027/commit=<sha>/`, with a `_manifest.json`. No changes: the run is logged as `skipped`.
+2. **Validate and load.** Each changed file is checked against the rules in `ingestion/validate.py`:
+   - a missing column stops the run before anything is written;
+   - a row that breaks a rule goes to `meta.quarantine_records` with the rule it failed, and the rest continues;
+   - if more than 5% of a file fails (20% for shots, where about 12% have no player), the run stops.
+   Good rows are upserted into the `silver` tables, one transaction per file, so reruns never create duplicates.
+3. **Watermark.** `meta.pipeline_state` is updated only after every stage succeeded, so a failed run is simply redone next time.
+
+Every stage writes a row to `meta.pipeline_run_log`.
 
 ## Run the Week 1 feasibility tests
 
