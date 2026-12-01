@@ -73,7 +73,8 @@ def transform(conn, run_id, commit) -> int:
     log_stage_start(conn, run_id, "transform", commit)
     res = tf.run_dbt()
     log_stage_end(conn, run_id, "transform", "success" if res.ok else "failed", source_commit=commit,
-                  error=None if res.ok else res.summary, rows_valid=res.passed, rows_quarantined=res.warned)
+                  error=None if res.ok else res.summary,
+                  rows_valid=res.passed, rows_quarantined=res.warned)   # for dbt: tests passed / warnings
     (log.info if res.ok else log.error)(res.summary)
     return 0 if res.ok else 1
 
@@ -82,11 +83,16 @@ def status() -> int:
     with connect() as conn:
         rows = conn.execute(
             """SELECT started_at, stage, status, files_checked, files_changed, rows_read, rows_quarantined,
-                      left(source_commit, 12)
+                      left(source_commit, 12), rows_valid
                FROM meta.pipeline_run_log ORDER BY started_at DESC, stage LIMIT 12""").fetchall()
-        print(f"{'started (UTC)':<20} {'stage':<8} {'status':<8} {'checked':>7} {'files':>6} {'rows':>7} {'quarant.':>8}  commit")
+        print(f"{'started (UTC)':<20} {'stage':<9} {'status':<8} {'checked':>7} {'files':>6} {'rows':>7} {'quarant.':>8}  commit")
         for r in rows:
-            print(f"{r[0]:%Y-%m-%d %H:%M:%S}  {r[1]:<8} {r[2]:<8} {r[3] or 0:>7} {r[4] or 0:>6} {r[5] or 0:>7} {r[6] or 0:>8}  {r[7]}")
+            line = f"{r[0]:%Y-%m-%d %H:%M:%S}  {r[1]:<9} {r[2]:<8} "
+            if r[1] == "transform":   # dbt has no files or rows: show its test results instead
+                line += f"{'dbt: ' + str(r[8] or 0) + ' passed, ' + str(r[6] or 0) + ' warn':>31}"
+            else:
+                line += f"{r[3] or 0:>7} {r[4] or 0:>6} {r[5] or 0:>7} {r[6] or 0:>8}"
+            print(f"{line}  {r[7]}")
         n = conn.execute("SELECT count(*) FROM meta.pipeline_state").fetchone()[0]
         print(f"\nfiles tracked in pipeline_state: {n}")
     return 0

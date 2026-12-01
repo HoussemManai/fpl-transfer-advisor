@@ -15,7 +15,7 @@ Step-by-step flow, from new data to the verdict: [docs/flow.png](docs/flow.png)
 | Phase | State |
 |---|---|
 | Week 1: Design and feasibility tests | ✅ done ([plan](docs/capstone_week1_fpl.md), [user research](docs/user_research.md)) |
-| Week 2: Ingestion, raw and clean layers | 🔄 in progress |
+| Week 2: End-to-end slice (raw, silver, gold, tests, transfer verdict) | ✅ done ([checklist](docs/week2_status.md)) |
 | Week 3: dbt models, projections, Airflow, tests | ⏳ |
 | Week 4: Streamlit app and documentation | ⏳ |
 
@@ -31,6 +31,7 @@ sql/init/    database schemas and bookkeeping tables (run on first start)
 scripts/     Week 1 feasibility tests (exploration, backtest, transfer example)
 ingestion/   extract, validation, quarantine, silver load   (Week 2)
 dbt/         gold models, scoring rules, tests              (Week 2)
+advisor/     team-ID import and transfer verdict            (Week 2)
 airflow/     DAGs scheduled from the FPL deadlines           (Week 3)
 app/         Streamlit dashboard                             (Week 4)
 tests/       pytest tests                                    (Weeks 2–3)
@@ -90,9 +91,52 @@ Scoring values (goal points, clean-sheet points, defensive-contribution threshol
 
 **Tests:** dbt runs schema tests (unique and not-null keys, accepted positions, team-code relationships) and business-rule tests in `dbt/tests/` (availability between 0 and 1, injured players project 0, plausible projections, exactly 3 upcoming gameweeks, multipliers within limits, every team has a strength). `tests/test_gold_reconciliation.py` recomputes every player's projection independently in pandas and checks that it matches the SQL.
 
+The verdict has its own tests in `tests/test_decide.py` (thresholds, the hit and its margin, budget, club limit, an injured player, a bench upgrade, the XI formation, several free transfers, wildcard). `tests/test_timing.py` checks these messages with fixed dates. `tests/test_selling.py` checks the selling price and `tests/test_fpl_api.py` reads sample API answers, so no network is needed.
+
 **Design note:** the source's Elo columns are empty this season, so fixture difficulty uses team strength calculated from our own xG data. A dbt warning reports it if Elo is filled again.
 
 To run dbt by hand: `set -a; source .env; set +a; dbt build --project-dir dbt --profiles-dir dbt`
+
+## Get a transfer verdict
+
+```bash
+python -m advisor verdict --team-id <your FPL team id>
+python -m advisor verdict --team-id <your FPL team id> --free-transfers 2
+python -m advisor verdict --squad 1,2,...,15 --bank 0.5      # without an FPL account: 15 player ids
+```
+
+The team ID is the number in the address of your team's points page. The FPL API doesn't say how many free transfers a manager has saved, so that is an option (`--free-transfers`, default 1). A chip for the coming gameweek can be given with `--chip wildcard` or `--chip freehit`.
+
+The squad, bank and transfer history are read from the public FPL API and only kept in memory while the command runs. Nothing about the manager is saved or logged.
+
+### How a projection is made
+
+For every player, each finished gameweek is weighted so that recent games count more (a game three gameweeks old counts half). From that comes how often he scores, assists, keeps a clean sheet, reaches the defensive contribution threshold, makes saves and gets bonus, all per 90 minutes. For each upcoming match these rates are adjusted for the opponent (based on the xG the opponent creates and concedes, with a small home advantage), turned into FPL points with the official scoring rules, and multiplied by the minutes he usually plays and his chance of playing according to the injury news. The total over the next three gameweeks is the number the advisor works with.
+
+The clean sheet chance uses the usual Poisson assumption: a team expected to concede x goals keeps a clean sheet with probability e^-x. The scoring values are in `dbt/seeds/scoring_rules.csv`, and the half-life, horizon and home factor in `dbt/dbt_project.yml`. These values are a starting point and will be checked against the saved predictions.
+
+### How the verdict is decided
+
+The selling price follows the FPL rule: you keep half of any price rise, rounded down, and lose all of a drop. The price paid comes from the transfer history, or from the season-start price for players owned since the start.
+
+For each player in the squad, the five best players in the same position that the manager can afford are tried, keeping the limit of three per club. Only the starting eleven score, so the squad is valued as its best XI (one keeper, at least three defenders, two midfielders and one forward) plus 15% of the bench. The gain of a swap is how much that value goes up. Replacing someone who sits on the bench is therefore worth a lot less than replacing a starter.
+
+The rules from the Week 1 plan then decide:
+
+- with a free transfer, the best swap is made if it gains at least 1.5 points, otherwise the transfer is saved (ROLL)
+- without one, a swap has to gain at least 6 points, the 4-point hit plus a margin because projections are never exact, otherwise the team stays as it is (KEEP)
+- with five saved transfers any gain is taken, since a sixth can't be stored
+- with two or more, the best swap is made first, the bank and club counts are updated and the search runs again
+- at most one extra transfer with a hit is suggested, and it is shown as optional
+- with a wildcard or free hit there is no hit cost
+
+The output lists the squad with projected and recent points, who would be on the bench and any injury news. It also shows the best move in each position, so it is clear why one position was picked. For each suggested transfer it shows where the new player's points are expected to come from, his projection for each gameweek, and the bank afterwards, followed by a captain pick.
+
+Before the squad, the output says where the season stands: which finished gameweeks the data covers and when the pipeline last ran, whether a gameweek is being played (the team is then locked for it and its results aren't in the data yet), which deadline the advice is for and how long is left. It warns when the deadline is less than two hours away, when the data is more than a day old, and when the projections were built before a deadline that has since passed.
+
+An invalid squad (not 2/5/5/3, more than three from one club), an unknown player or an unknown team ID stops with a short error message. A chip played in the gameweek that just ended is shown as a note and doesn't affect the advice.
+
+Current limits: swaps are one for one (no selling two players to afford one expensive one), the best XI is picked on the three-gameweek total rather than week by week, and a wildcard is handled with the same step-by-step search instead of building a new squad from scratch. After a free hit, the API returns the temporary squad.
 
 ## Run the Week 1 feasibility tests
 
