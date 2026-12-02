@@ -6,22 +6,57 @@ The answer is one verdict per gameweek, with the numbers behind it: *transfer X 
 
 Data engineering capstone project · Houssem Manai · Garlic-Runs cohort
 
-![Architecture](docs/architecture.png)
+> **Status:** the pipeline runs end to end, from the source files to a transfer verdict for a real FPL team (Week 2). Scheduling with Airflow, recovery tests and CI come next, then a Streamlit app.
 
-Step-by-step flow, from new data to the verdict: [docs/flow.png](docs/flow.png)
+## Architecture
 
-## Status
+```mermaid
+flowchart LR
+    S[FPL-Core-Insights<br/>CSV files on GitHub] --> E[Extract<br/>hash check per file]
+    E --> R[(Raw files<br/>one folder per source commit)]
+    R --> V[Validate]
+    V -->|bad rows| Q[(Quarantine)]
+    V --> SI[(Silver<br/>Postgres)]
+    SI --> D[dbt models and tests]
+    D --> G[(Gold<br/>projections)]
+    G --> A[Advisor<br/>transfer verdict]
+    F[FPL API<br/>squad by team ID] --> A
+    AF[Airflow] -.-> E
+    G -.-> ST[Streamlit app]
+```
 
-| Phase | State |
-|---|---|
-| Week 1: Design and feasibility tests | ✅ done ([plan](docs/capstone_week1_fpl.md), [user research](docs/user_research.md)) |
-| Week 2: End-to-end slice (raw, silver, gold, tests, transfer verdict) | ✅ done ([checklist](docs/week2_status.md)) |
-| Week 3: dbt models, projections, Airflow, tests | ⏳ |
-| Week 4: Streamlit app and documentation | ⏳ |
+Solid arrows are built and working. Dashed arrows are planned (Airflow in Week 3, Streamlit in Week 4). The original design diagrams are in [docs/architecture.png](docs/architecture.png) and [docs/flow.png](docs/flow.png).
+
+## Tech stack
+
+| Tool | Used for | Status |
+|---|---|---|
+| Python 3.13 | extract, validation, load, advisor | built |
+| Docker Compose, Postgres 16 | database for the bookkeeping, silver and gold layers | built |
+| psycopg 3, pandas | loading data and reading results | built |
+| dbt (dbt-postgres) | gold models, scoring rules as a seed, data tests | built |
+| pytest | unit, rule and reconciliation tests | built |
+| FPL public API | reading a squad from a team ID | built |
+| Airflow | scheduled runs before each deadline | Week 3 |
+| GitHub Actions | running the tests on every push | Week 3 |
+| Streamlit | user-facing app | Week 4 |
+
+## Roadmap
+
+- [x] Design, user survey and feasibility scripts (Week 1, [plan](docs/capstone_week1_fpl.md), [user research](docs/user_research.md))
+- [x] Incremental extract with file hashes, raw layer kept per source commit
+- [x] Validation with quarantine, silver layer with upserts and run log
+- [x] Gold layer in dbt: form, availability, team strength, fixtures, projections, prediction history
+- [x] Transfer verdict from a team ID, with timing and data freshness messages ([Week 2 status](docs/week2_status.md))
+- [ ] Airflow schedule from the FPL deadlines
+- [ ] Recovery tests (failed download, failed dbt build, rerun) and CI
+- [ ] Accuracy check: saved projections against real points
+- [ ] Streamlit app: verdict, squad, points breakdown, fixture heatmap
+- [ ] Final documentation and presentation (18 December)
 
 ## The main engineering challenge
 
-The source rewrites past gameweeks after publishing them (the GW11 file changed in 10 commits over 3 days). A simple "last gameweek processed" watermark would miss those changes, so the pipeline uses file hashes, idempotent upserts and a freeze-and-reopen rule for old gameweeks. Details in the [Week 1 plan](docs/capstone_week1_fpl.md).
+The source rewrites past gameweeks after publishing them (the GW11 file changed in 10 commits over 3 days). A simple "last gameweek processed" watermark would miss those changes, so the pipeline compares a hash of every file with the one from the last run and reprocesses any file that changed, old gameweeks included. Upserts make that safe to repeat. Details in the [Week 1 plan](docs/capstone_week1_fpl.md) and the [Week 2 status](docs/week2_status.md).
 
 ## Repository structure
 
@@ -32,14 +67,14 @@ scripts/     Week 1 feasibility tests (exploration, backtest, transfer example)
 ingestion/   extract, validation, quarantine, silver load   (Week 2)
 dbt/         gold models, scoring rules, tests              (Week 2)
 advisor/     team-ID import and transfer verdict            (Week 2)
-airflow/     DAGs scheduled from the FPL deadlines           (Week 3)
-app/         Streamlit dashboard                             (Week 4)
+airflow/     DAGs scheduled from the FPL deadlines           (Week 3, planned)
+app/         Streamlit dashboard                             (Week 4, planned)
 tests/       pytest tests                                    (Weeks 2–3)
 ```
 
 ## Start the database
 
-Needs Docker Desktop.
+Needs Docker Desktop and Python 3.13.
 
 ```bash
 cp .env.example .env          # then change the password in .env
@@ -155,6 +190,16 @@ python scripts/window_test.py fpl-src/data/2026-2027         # form window compa
 python scripts/transfer_example.py fpl-src/data/2026-2027    # one real, traceable transfer decision
 python scripts/squad_builder_prototype.py fpl-src/data/2026-2027   # needs: pip install pulp highspy
 ```
+
+## Known limitations
+
+- The verdict only suggests one-for-one swaps, so it never sells two players to afford one expensive one.
+- Money left in the bank has no value in the verdict, and the best XI is chosen on the three-gameweek total, not week by week.
+- With a wildcard, the squad is improved one swap at a time instead of being rebuilt from scratch.
+- The number of saved free transfers is an input, because the FPL API doesn't provide it.
+- A row deleted at the source stays in silver.
+- The projection parameters (half-life, horizon, home advantage) are starting values. They will be checked against real points once enough predictions are saved.
+- The pipeline is started by hand until the Airflow schedule is in place.
 
 ## Data and credits
 
