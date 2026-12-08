@@ -41,3 +41,17 @@ def test_chips_already_played_are_read_from_the_history():
 
 def test_no_history_means_no_chips_used():
     assert parse_squad(ENTRY, PICKS, TRANSFERS).chips_used == []
+
+
+def test_after_a_free_hit_the_normal_squad_is_used():
+    free_hit_picks = {"picks": [{"element": i} for i in range(101, 116)],      # temporary squad
+                      "entry_history": {"bank": 0}, "active_chip": "freehit"}
+    normal_picks = {"picks": [{"element": i} for i in range(1, 16)],            # squad of the week before
+                    "entry_history": {"bank": 15}, "active_chip": None}
+    transfers = [{"event": 8, "element_in": 5, "element_in_cost": 64},
+                 {"event": 12, "element_in": 5, "element_in_cost": 70}]         # 12 = the Free Hit week: ignored
+    s = parse_squad(ENTRY, free_hit_picks, transfers, picks_before=normal_picks)
+    assert s.player_ids == list(range(1, 16))
+    assert s.bank_tenths == 15
+    assert s.purchase_tenths == {5: 64}
+    assert s.active_chip == "freehit"

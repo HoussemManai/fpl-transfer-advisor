@@ -152,7 +152,8 @@ def main() -> int:
         if squad.active_chip:                   # the chip of the gameweek just locked: a note, not advice
             source += f" · {CHIP_NAMES.get(squad.active_chip, squad.active_chip)} was played in GW{squad.gameweek}"
             if squad.active_chip == "freehit":
-                source += " (this is the temporary Free Hit squad, your normal squad comes back next gameweek)"
+                source += (f", so the advice uses your normal squad (from GW{squad.gameweek - 1}), "
+                           f"which comes back next gameweek")
     elif a.squad:
         ids = [int(x) for x in a.squad.split(",")]
         bank, paid, chips = to_tenths(a.bank), {}, None

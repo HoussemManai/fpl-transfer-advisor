@@ -45,16 +45,27 @@ def _get(path: str, retries: int = 3) -> dict | list:
         time.sleep(2 ** attempt)        # FPL is often slow near deadlines: wait and retry
 
 
-def parse_squad(entry: dict, picks: dict, transfers: list, history: dict | None = None) -> Squad:
-    """Pure function (no network), so it can be tested with sample answers."""
-    player_ids = [p["element"] for p in picks["picks"]]
+def parse_squad(entry: dict, picks: dict, transfers: list, history: dict | None = None,
+                picks_before: dict | None = None) -> Squad:
+    """Pure function (no network), so it can be tested with sample answers.
+
+    After a Free Hit, the squad of that gameweek is temporary: the normal squad comes back next gameweek.
+    So with a Free Hit, picks_before (the picks of the gameweek before) gives the real squad and bank,
+    and the Free Hit transfers are ignored for purchase prices, because they are reversed too.
+    """
+    gw = entry["current_event"]
+    free_hit = picks.get("active_chip") == "freehit" and picks_before is not None
+    real = picks_before if free_hit else picks
+    player_ids = [p["element"] for p in real["picks"]]
     # the most recent transfer in of each player tells us what the manager paid
     purchase = {}
     for t in sorted(transfers, key=lambda t: t["event"]):
+        if free_hit and t["event"] == gw:
+            continue
         purchase[t["element_in"]] = t["element_in_cost"]
-    return Squad(gameweek=entry["current_event"],
+    return Squad(gameweek=gw,
                  player_ids=player_ids,
-                 bank_tenths=picks["entry_history"]["bank"],
+                 bank_tenths=real["entry_history"]["bank"],
                  purchase_tenths={pid: purchase[pid] for pid in player_ids if pid in purchase},
                  active_chip=picks.get("active_chip"),
                  chips_used=[(ch["name"], ch["event"]) for ch in (history or {}).get("chips", [])])
@@ -65,5 +76,7 @@ def fetch_squad(team_id: int) -> Squad:
     gw = entry.get("current_event")
     if not gw:
         raise ValueError("this team has not played a gameweek yet: use --squad instead")
-    return parse_squad(entry, _get(f"entry/{team_id}/event/{gw}/picks/"), _get(f"entry/{team_id}/transfers/"),
-                       _get(f"entry/{team_id}/history/"))
+    picks = _get(f"entry/{team_id}/event/{gw}/picks/")
+    # after a Free Hit the normal squad comes back: read it from the gameweek before
+    picks_before = _get(f"entry/{team_id}/event/{gw - 1}/picks/") if picks.get("active_chip") == "freehit" and gw > 1 else None
+    return parse_squad(entry, picks, _get(f"entry/{team_id}/transfers/"), _get(f"entry/{team_id}/history/"), picks_before)
