@@ -43,7 +43,10 @@ def _when(dt: datetime) -> str:
 
 def _left(delta: timedelta) -> str:
     hours = int(delta.total_seconds() // 3600)
-    return f"{hours // 24} days {hours % 24} h" if hours >= 24 else f"{hours} h {int(delta.total_seconds() // 60) % 60} min"
+    if hours >= 24:
+        days = hours // 24
+        return f"{days} day{'s' if days > 1 else ''} {hours % 24} h"
+    return f"{hours} h {int(delta.total_seconds() // 60) % 60} min"
 
 
 def messages(t: Timing, now: datetime, projected_from_gw: int | None = None) -> list:

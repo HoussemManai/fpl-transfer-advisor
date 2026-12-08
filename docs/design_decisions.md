@@ -1,0 +1,99 @@
+# Design decisions
+
+Short answers to the questions this project gets asked, with the reason behind each choice and where it lives in the code.
+
+## Data quality and quarantine
+
+### What sends a row to quarantine?
+
+Each source file type has its own rules in `ingestion/validate.py` (the `SPECS` dictionary). A row is quarantined when it breaks one of them. It is tagged with the first rule it fails, checked in this order:
+
+1. **A number column holds something that isn't a number**, for example minutes = "abc".
+2. **A rule for that file type.** Examples:
+   - players: the player id is missing, or the position isn't one of the four FPL positions
+   - player gameweek stats: unknown player, price outside £3.0m to £20.0m, unknown status, impossible chance of playing
+   - fixtures: an unknown home or away team code
+   - player match stats: unknown player or match, negative minutes
+   - shots: **no player at all** (`player_id` is empty), or an xG outside 0 to 1
+3. **A duplicate key**, for example the same player and gameweek twice in one file.
+
+### What is actually in quarantine right now?
+
+Only one rule has fired so far: **"shot without player"**, 378 rows after GW13. These are shots where the source gives no player id and no player name. The rest of the shot is there (minute, xG, outcome, match). It isn't a mismatch with a known player; the whole row simply has nobody attached.
+
+### What happens to quarantined rows afterwards?
+
+They stay in `meta.quarantine_records` in Postgres, together with the source file, the source commit and the rule they broke. They are not loaded into silver and they are not deleted.
+
+If the source later fixes a row (adds the player), the file's content changes, its hash changes, and the next run processes the file again. The corrected row then loads normally. Nothing has to be reconciled by hand. If the source never fixes it, the row stays in quarantine as a record of what was rejected.
+
+### Do these rows matter for the predictions?
+
+No. The shots table isn't used by any gold model. Player xG and team strength come from the player match stats file, which has the same xG per player and match. The quarantined shots would only matter for shot-level analysis (for example shot maps), and for that a shot without a player is unusable anyway.
+
+### Why does a run stop above 5% bad rows, and why 20% for shots?
+
+A few bad rows is normal and shouldn't block a whole gameweek. But if many rows of one file fail, the file itself is probably broken (a format change, a half-written upload), and loading the "good" part could give wrong numbers. 5% is the limit for most files. Shots are the exception: about 11% of shots have no player in this source every week, which is normal for this data, so the limit there is 20%. A missing column always stops the run, because that means the source changed its format.
+
+### Why quarantine instead of dropping or loading with an empty player?
+
+Dropping would lose the evidence that something was wrong. Loading with an empty player would put rows into silver that no model can use and that break the "every shot belongs to a player" assumption. Quarantine keeps the evidence without polluting the clean layer.
+
+## Incremental loading
+
+### Why hashes?
+
+The source rewrites old gameweeks: the GW11 file changed in 10 commits over 3 days. A "last gameweek processed" marker would miss those corrections, and file dates aren't reliable after a git download. A SHA-256 hash of the content changes whenever a single value changes, so comparing it with the last run shows exactly which files to process.
+
+### Why fetch and reset instead of git pull?
+
+The local copy of the source is only a mirror. `git fetch` + `git reset --hard` makes it identical to GitHub and can never stop on a merge conflict, which a scheduled job couldn't resolve.
+
+### Why is the watermark saved last?
+
+The new hashes are only saved after extract, load and dbt all succeed. If any stage fails, the next run sees the same files as changed and does the work again, so nothing is skipped.
+
+## The transfer decision
+
+### Where does the selling-price formula come from?
+
+From the official FPL rules: if a player is worth more than you paid, you pay a 50% fee on the profit, rounded up to the nearest £0.1m. In other words, you keep half of the rise, rounded down. If the price fell, you get the current price.
+
+`sell = paid + floor((now − paid) / 2)`, and the budget for a swap is `sell + bank` (`advisor/selling.py`).
+
+Example: bought at £10.0m, now £11.0m, sells for £10.5m. Bought at £7.0m, now £7.4m, sells for £7.2m.
+
+### How is a transfer chosen?
+
+`advisor/decide.py`:
+
+1. The squad must be valid: 2 GK, 5 DEF, 5 MID, 3 FWD, max 3 per club.
+2. The squad's value is its best starting eleven plus 15% of the bench (bench players only score when a starter misses out).
+3. For each of the 15 players, the 5 best affordable players in the same position are tried. The gain is the squad value after the swap minus before.
+4. The biggest gain is used if it's at least 1.5 points with a free transfer, or at least 6 with a −4 hit (4 for the hit, plus 2 because projections are never exact).
+
+The thresholds are starting values, kept as constants at the top of `decide.py`, and will be checked against real points.
+
+### What does it recommend with 5 saved transfers and a best upgrade of only +2?
+
+Make that transfer. Five is the most you can save, so not using one this week wastes it. Any further transfer is only made if it also gains at least 1.5 points; the rest stay saved.
+
+### How are chips handled?
+
+The first thing the advisor does is read which chips the manager already played (from the FPL history endpoint) and work out which are still available in the current half of the season (GW1 to 19, then GW20 to 38). If the user asks to play a chip that's already used, it stops with a clear message.
+
+The scope for now is **Bench Boost first**. The advisor compares the bench's projected points over the next gameweeks and says whether to play it now, wait for a better week, or use it before it expires at GW19. Only one chip per gameweek is allowed, so it won't suggest Bench Boost in a week where another chip is played. With a Wildcard or Free Hit, transfers have no hit cost. Advice for Triple Captain, Free Hit and Wildcard timing can follow the same pattern later.
+
+### Why a formula and not machine learning?
+
+This is a data engineering project, and the decision must be explainable to the user. Every projected point can be traced to goals, assists, clean sheets, defensive actions and bonus. Every prediction is saved with the gameweek it was made in, so an ML model could be trained and compared later on the same data.
+
+### What makes it different from other FPL tools?
+
+Most open-source FPL tools are stats dashboards: they show the data and leave the decision to the manager. This one answers the decision directly (transfer, roll or keep, plus captain and Bench Boost timing) and shows the reason behind it.
+
+## Infrastructure
+
+### Why does it run locally?
+
+The Week 1 plan kept everything in Docker on one machine: the data is small (tens of thousands of rows a season) and decisions are made once a gameweek. Moving raw files to object storage and Postgres to a managed database was listed as the path if the data or users grew. Which parts move to the cloud for the capstone is being agreed with the mentors.

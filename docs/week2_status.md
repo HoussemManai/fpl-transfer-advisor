@@ -9,7 +9,7 @@ The pipeline now runs from the source data to a transfer verdict for a real FPL 
 | Tracing the data | silver rows keep `source_commit` and `loaded_at`, quarantined rows keep the file, commit and the rule they broke, and each stage is logged in `meta.pipeline_run_log` |
 | MVP transformations | form, availability, team strength, fixture difficulty, projections split by type of points, transfer candidates, fixture ticker and prediction history in dbt, plus the decision rule in `advisor/decide.py` |
 | Output checked | the gold projection is recomputed separately in pandas and has to match (`tests/test_gold_reconciliation.py`). The verdict was tried on three real teams and the bank and transfer sums were checked by hand |
-| Tests | 33 dbt tests and 44 pytest tests (extract, validation, reconciliation, selling price, API reader, decision rule, timing messages) |
+| Tests | 33 dbt tests and 59 pytest tests (extract, validation, reconciliation, selling price, API reader, decision rule, timing messages, chips, recommendation text) |
 | Bad data and errors | a missing column stops the run, a bad row goes to `meta.quarantine_records`, more than 5% bad rows in a file stops the run (20% for shots). A wrong squad, player or team ID gives a clear message |
 | Running it | Docker Compose, `.env.example` and the commands in the README. `python -m ingestion status` shows the past runs |
 | Reruns | file hashes decide what gets processed, upserts don't create duplicates, each file is one transaction and the watermark only moves when every stage worked |

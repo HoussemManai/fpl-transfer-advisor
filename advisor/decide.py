@@ -19,13 +19,14 @@ Rules (from the Week 1 plan, section 5):
   Exception: with 5 saved transfers (the maximum), use one even for a small gain, or it is lost.
 - Without a free transfer: only if gain >= 4 (the hit) + 2 (safety margin, projections are not exact).
 - Several free transfers: best swap first, update bank and club counts, search again.
-- Wildcard / Free Hit: no hit cost, any positive gain counts.
+- Wildcard / Free Hit: no hit cost, every change gaining at least 1 point is listed.
 """
 from dataclasses import dataclass, field
 
 import pandas as pd
 
 MIN_GAIN_FREE = 1.5
+MIN_GAIN_CHIP = 1.0          # with a wildcard or free hit, changes under 1 point are not worth listing
 HIT_COST = 4
 HIT_MARGIN = 2
 MAX_SAVED_TRANSFERS = 5
@@ -157,7 +158,7 @@ def decide(candidates: pd.DataFrame, squad_ids: list, selling_tenths: dict, bank
         is_free = unlimited or len(swaps) < free_transfers
         if is_free:
             use_it_or_lose_it = free_transfers >= MAX_SAVED_TRANSFERS and not swaps
-            threshold = 0 if (unlimited or use_it_or_lose_it) else MIN_GAIN_FREE
+            threshold = MIN_GAIN_CHIP if unlimited else 0 if use_it_or_lose_it else MIN_GAIN_FREE
             swap.cost = 0
         else:
             swap.cost = HIT_COST

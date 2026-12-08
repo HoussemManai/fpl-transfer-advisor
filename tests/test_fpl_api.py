@@ -30,3 +30,14 @@ def test_purchase_price_is_the_latest_transfer_in():
 def test_active_chip_is_passed_on():
     s = parse_squad(ENTRY, {**PICKS, "active_chip": "wildcard"}, [])
     assert s.active_chip == "wildcard"
+
+
+def test_chips_already_played_are_read_from_the_history():
+    history = {"chips": [{"name": "wildcard", "time": "2026-09-12T10:00:00Z", "event": 4},
+                         {"name": "bboost", "time": "2026-10-24T10:00:00Z", "event": 9}]}
+    s = parse_squad(ENTRY, PICKS, TRANSFERS, history)
+    assert s.chips_used == [("wildcard", 4), ("bboost", 9)]
+
+
+def test_no_history_means_no_chips_used():
+    assert parse_squad(ENTRY, PICKS, TRANSFERS).chips_used == []

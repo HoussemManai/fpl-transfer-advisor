@@ -5,6 +5,7 @@ Endpoints (public, no login):
   entry/{id}/                      -> current_event (the last gameweek the manager played)
   entry/{id}/event/{gw}/picks/     -> the 15 players, the bank, an active chip
   entry/{id}/transfers/            -> every transfer, with the price paid (element_in_cost)
+  entry/{id}/history/              -> the chips already played this season (name + gameweek)
 
 Nothing is stored: the squad lives only in memory while the verdict is calculated.
 """
@@ -23,7 +24,8 @@ class Squad:
     player_ids: list[int]         # 15 FPL element ids (= player_id in our data)
     bank_tenths: int              # money in the bank, e.g. 29 = £2.9m
     purchase_tenths: dict         # player_id -> price paid, for players bought by transfer
-    active_chip: str | None
+    active_chip: str | None       # chip played in that gameweek (the one just locked or finished)
+    chips_used: list = None       # (chip name, gameweek) pairs, e.g. [("bboost", 13)]
 
 
 def _get(path: str, retries: int = 3) -> dict | list:
@@ -43,7 +45,7 @@ def _get(path: str, retries: int = 3) -> dict | list:
         time.sleep(2 ** attempt)        # FPL is often slow near deadlines: wait and retry
 
 
-def parse_squad(entry: dict, picks: dict, transfers: list) -> Squad:
+def parse_squad(entry: dict, picks: dict, transfers: list, history: dict | None = None) -> Squad:
     """Pure function (no network), so it can be tested with sample answers."""
     player_ids = [p["element"] for p in picks["picks"]]
     # the most recent transfer in of each player tells us what the manager paid
@@ -54,7 +56,8 @@ def parse_squad(entry: dict, picks: dict, transfers: list) -> Squad:
                  player_ids=player_ids,
                  bank_tenths=picks["entry_history"]["bank"],
                  purchase_tenths={pid: purchase[pid] for pid in player_ids if pid in purchase},
-                 active_chip=picks.get("active_chip"))
+                 active_chip=picks.get("active_chip"),
+                 chips_used=[(ch["name"], ch["event"]) for ch in (history or {}).get("chips", [])])
 
 
 def fetch_squad(team_id: int) -> Squad:
@@ -62,4 +65,5 @@ def fetch_squad(team_id: int) -> Squad:
     gw = entry.get("current_event")
     if not gw:
         raise ValueError("this team has not played a gameweek yet: use --squad instead")
-    return parse_squad(entry, _get(f"entry/{team_id}/event/{gw}/picks/"), _get(f"entry/{team_id}/transfers/"))
+    return parse_squad(entry, _get(f"entry/{team_id}/event/{gw}/picks/"), _get(f"entry/{team_id}/transfers/"),
+                       _get(f"entry/{team_id}/history/"))

@@ -31,3 +31,17 @@ Free-text wishes: injury updates before deadlines, help with the captain, "two o
 | "Players that alternate depending on fixtures" | New extension idea: rotation pairs |
 
 **Honest reading:** interest is cautious (2 yes, 4 maybe, 2 no). Experienced managers won't follow a verdict blindly; they want to see why. That supports the transparent design over a black-box score.
+
+## Where each finding stands (after Week 2)
+
+| Survey finding | Status |
+|---|---|
+| Enter the squad by team ID (6 of 8) | Done: `--team-id`, with manual entry as a fallback |
+| See where the points come from (7 of 8) | Done: every suggested transfer has a "why" line with the player's main sources of points, and `--details` shows the full split |
+| Fixtures are checked most (6 of 8) | Done: fixture difficulty is part of every projection, and the "why" line lists the next three opponents |
+| Recent points (5 of 8) | Done: shown next to the projection in `--details` |
+| Is a hit worth it? (only 1 of 8 calculates it) | Done: a hit is only suggested when the gain is at least 6 points, and the output shows the net gain |
+| Help with the captain (2nd hardest decision) | Done: captain pick for the next gameweek |
+| Injury news before deadlines | Done: availability from the news, and the output says which deadline the advice is for. Airflow (Week 3) will refresh the data before each deadline |
+| Past accuracy builds trust (2 of 8) | Open: every prediction is saved, the accuracy check against real points is planned for Week 3 |
+| Players that alternate depending on fixtures | Open: an extension idea, not planned yet |

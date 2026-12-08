@@ -25,6 +25,8 @@ flowchart LR
     G -.-> ST[Streamlit app]
 ```
 
+A ten-minute walkthrough of the whole flow is in [docs/demo.md](docs/demo.md), and the reasons behind the main choices in [docs/design_decisions.md](docs/design_decisions.md).
+
 Solid arrows are built and working. Dashed arrows are planned (Airflow in Week 3, Streamlit in Week 4). The original design diagrams are in [docs/architecture.png](docs/architecture.png) and [docs/flow.png](docs/flow.png).
 
 ## Tech stack
@@ -48,6 +50,8 @@ Solid arrows are built and working. Dashed arrows are planned (Airflow in Week 3
 - [x] Validation with quarantine, silver layer with upserts and run log
 - [x] Gold layer in dbt: form, availability, team strength, fixtures, projections, prediction history
 - [x] Transfer verdict from a team ID, with timing and data freshness messages ([Week 2 status](docs/week2_status.md))
+- [x] Chips: availability checked first, Bench Boost timing advice, short recommendation with the reasons ([design decisions](docs/design_decisions.md))
+- [ ] Triple Captain, Free Hit and Wildcard timing advice
 - [ ] Airflow schedule from the FPL deadlines
 - [ ] Recovery tests (failed download, failed dbt build, rerun) and CI
 - [ ] Accuracy check: saved projections against real points
@@ -61,7 +65,7 @@ The source rewrites past gameweeks after publishing them (the GW11 file changed 
 ## Repository structure
 
 ```
-docs/        Week 1 plan, user research, full reference, architecture and flow diagrams
+docs/        Week 1 plan, user research, design decisions, Week 2 status, diagrams
 sql/init/    database schemas and bookkeeping tables (run on first start)
 scripts/     Week 1 feasibility tests (exploration, backtest, transfer example)
 ingestion/   extract, validation, quarantine, silver load   (Week 2)
@@ -126,7 +130,7 @@ Scoring values (goal points, clean-sheet points, defensive-contribution threshol
 
 **Tests:** dbt runs schema tests (unique and not-null keys, accepted positions, team-code relationships) and business-rule tests in `dbt/tests/` (availability between 0 and 1, injured players project 0, plausible projections, exactly 3 upcoming gameweeks, multipliers within limits, every team has a strength). `tests/test_gold_reconciliation.py` recomputes every player's projection independently in pandas and checks that it matches the SQL.
 
-The verdict has its own tests in `tests/test_decide.py` (thresholds, the hit and its margin, budget, club limit, an injured player, a bench upgrade, the XI formation, several free transfers, wildcard). `tests/test_timing.py` checks these messages with fixed dates. `tests/test_selling.py` checks the selling price and `tests/test_fpl_api.py` reads sample API answers, so no network is needed.
+The verdict has its own tests in `tests/test_decide.py` (thresholds, the hit and its margin, budget, club limit, an injured player, a bench upgrade, the XI formation, several free transfers, wildcard). `tests/test_timing.py` checks these messages with fixed dates, `tests/test_chips.py` the chip availability and Bench Boost advice, and `tests/test_report.py` the short recommendation text. `tests/test_selling.py` checks the selling price and `tests/test_fpl_api.py` reads sample API answers, so no network is needed.
 
 **Design note:** the source's Elo columns are empty this season, so fixture difficulty uses team strength calculated from our own xG data. A dbt warning reports it if Elo is filled again.
 
@@ -136,11 +140,23 @@ To run dbt by hand: `set -a; source .env; set +a; dbt build --project-dir dbt --
 
 ```bash
 python -m advisor verdict --team-id <your FPL team id>
+python -m advisor verdict --team-id <your FPL team id> --details             # with the full breakdown
 python -m advisor verdict --team-id <your FPL team id> --free-transfers 2
 python -m advisor verdict --squad 1,2,...,15 --bank 0.5      # without an FPL account: 15 player ids
 ```
 
-The team ID is the number in the address of your team's points page. The FPL API doesn't say how many free transfers a manager has saved, so that is an option (`--free-transfers`, default 1). A chip for the coming gameweek can be given with `--chip wildcard` or `--chip freehit`.
+The team ID is the number in the address of your team's points page. The FPL API doesn't say how many free transfers a manager has saved, so that is an option (`--free-transfers`, default 1). A chip you plan to play at the next deadline can be given with `--chip wildcard`, `freehit`, `bboost` or `3xc`.
+
+The output starts with a short recommendation: the transfer to make (or to save it), a "why" line with the new player's main sources of points and his next opponents, the captain, the Bench Boost advice and the chips still available. Example:
+
+```
+RECOMMENDATION FOR THE GW14 DEADLINE
+  Transfer:  João Pedro → Evanilson  (free transfer, +10.8 pts over the next 3 gameweeks)
+             why: goals 6.6 · bonus 4.3 · assists 0.8  ·  next: HUL (H), ARS (A), COV (H)
+  Captain:   Tavernier
+  Chip:      Keep Bench Boost: your bench projects only 10.2 pts in GW14 (worth playing from about 12).
+  Chips left this half: Wildcard, Free Hit, Bench Boost, Triple Captain
+```
 
 The squad, bank and transfer history are read from the public FPL API and only kept in memory while the command runs. Nothing about the manager is saved or logged.
 
@@ -165,11 +181,17 @@ The rules from the Week 1 plan then decide:
 - at most one extra transfer with a hit is suggested, and it is shown as optional
 - with a wildcard or free hit there is no hit cost
 
-The output lists the squad with projected and recent points, who would be on the bench and any injury news. It also shows the best move in each position, so it is clear why one position was picked. For each suggested transfer it shows where the new player's points are expected to come from, his projection for each gameweek, and the bank afterwards, followed by a captain pick.
+With `--details`, the output also lists the squad with projected and recent points, who would be on the bench and any injury news. It also shows the best move in each position, so it is clear why one position was picked. For each suggested transfer it shows where the new player's points are expected to come from, his projection for each gameweek, and the bank afterwards, followed by a captain pick.
 
 Before the squad, the output says where the season stands: which finished gameweeks the data covers and when the pipeline last ran, whether a gameweek is being played (the team is then locked for it and its results aren't in the data yet), which deadline the advice is for and how long is left. It warns when the deadline is less than two hours away, when the data is more than a day old, and when the projections were built before a deadline that has since passed.
 
 An invalid squad (not 2/5/5/3, more than three from one club), an unknown player or an unknown team ID stops with a short error message. A chip played in the gameweek that just ended is shown as a note and doesn't affect the advice.
+
+### Chips
+
+FPL 2026/27 gives two sets of the four chips: one for GW1 to GW19 (it must be used before the GW19 deadline) and one for GW20 to GW38, with only one chip per gameweek. The advisor first reads the chips the manager has already played (FPL history endpoint) and works out which are still available in the current half. Asking for a chip that is already used stops with a clear message. With a wildcard or free hit, transfers have no hit cost and only changes worth at least one point are listed.
+
+Bench Boost is the first chip with timing advice (`advisor/chips.py`). The bench's projected points are compared over the next gameweeks within the current half: play it now if the bench projects at least 12 points and no later week is at least 2 points better, wait if a later week is clearly better, and play it in GW19 at the latest so it doesn't expire. Triple Captain, Free Hit and Wildcard timing are planned with the same approach.
 
 Current limits: swaps are one for one (no selling two players to afford one expensive one), the best XI is picked on the three-gameweek total rather than week by week, and a wildcard is handled with the same step-by-step search instead of building a new squad from scratch. After a free hit, the API returns the temporary squad.
 
