@@ -96,7 +96,9 @@ Most open-source FPL tools are stats dashboards: they show the data and leave th
 
 ### Why Airflow, and how is it scheduled?
 
-The data changes a few times a week and decisions are made before each deadline, so a scheduled batch is enough. Airflow checks every hour; the pipeline itself decides whether to run (`ingestion/schedule.py`): daily, and once in the 3 hours before each FPL deadline, read from the FPL API so midweek gameweeks work the same way. If the API is down, the deadlines in `silver.gameweeks` are used.
+The data changes a few times a week and decisions are made before each deadline, so a scheduled batch is enough. Airflow checks every hour; the pipeline itself decides whether to run (`ingestion/schedule.py`): when the source repo has a commit not processed yet, daily, and once in the 3 hours before each FPL deadline, read from the FPL API so midweek gameweeks work the same way. If the API is down, the deadlines in `silver.gameweeks` are used.
+
+The commit check uses `git ls-remote`, which returns the latest commit id and downloads nothing, so it is cheap to do every hour. The processed commit is the one saved with the last successful run in `meta.pipeline_run_log`. A new commit that doesn't touch this season's files starts a run that finds no changed file and finishes in seconds. If GitHub can't be reached, the decision falls back to the clock.
 
 ### Why one task per stage?
 

@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 from . import schedule
 from . import stages as st
+from .config import settings
 from .db import connect
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s | %(message)s")
@@ -56,7 +57,9 @@ def should_run(force: bool) -> int:
     with connect() as conn:
         now = datetime.now(timezone.utc)
         times, source = schedule.deadlines(conn)
-        go, reason = (True, "started by hand") if force else schedule.decide(now, schedule.last_success(conn), times)
+        latest = None if force else schedule.source_commit(settings.source_repo)
+        go, reason = (True, "started by hand") if force else schedule.decide(
+            now, schedule.last_success(conn), times, latest, schedule.processed_commit(conn))
     log.info("%s (deadlines from %s)", reason, source)
     if not go:
         return SKIP

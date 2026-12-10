@@ -1,4 +1,5 @@
-"""When the pipeline runs: daily, and once in the 3 hours before each FPL deadline. Fixed dates, no network."""
+"""When the pipeline runs: on a new source commit, daily, and once in the 3 hours before each FPL deadline.
+Fixed dates and commits, no network."""
 from datetime import datetime, timedelta, timezone
 
 from ingestion.schedule import decide
@@ -40,3 +41,20 @@ def test_no_deadline_left_still_refreshes_daily():
     now = datetime(2027, 6, 1, 9, 0, tzinfo=UTC)                           # after the season
     assert not decide(now, now - timedelta(hours=2), DEADLINES)[0]
     assert decide(now, now - timedelta(hours=30), DEADLINES)[0]
+
+
+def test_new_commit_at_the_source_runs():
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    go, reason = decide(now, now - timedelta(hours=2), DEADLINES, "b" * 40, "a" * 40)
+    assert go and "new commit" in reason
+
+
+def test_same_commit_does_not_run():
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    assert not decide(now, now - timedelta(hours=2), DEADLINES, "a" * 40, "a" * 40)[0]
+
+
+def test_github_unreachable_falls_back_to_the_clock():
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    assert not decide(now, now - timedelta(hours=2), DEADLINES, None, "a" * 40)[0]
+    assert decide(now, now - timedelta(hours=25), DEADLINES, None, "a" * 40)[0]

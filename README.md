@@ -21,7 +21,7 @@ flowchart LR
     D --> G[(Gold<br/>projections)]
     G --> A[Advisor<br/>transfer verdict]
     F[FPL API<br/>squad by team ID] --> A
-    AF[Airflow<br/>hourly check, daily + pre-deadline runs] --> E
+    AF[Airflow<br/>hourly check: new commit, daily, pre-deadline] --> E
     G -.-> ST[Streamlit app]
 ```
 
@@ -39,7 +39,7 @@ Solid arrows are built and working. The dashed arrow is planned (the Streamlit d
 | dbt (dbt-postgres) | gold models, scoring rules as a seed, data tests | built |
 | pytest | unit, rule and reconciliation tests | built |
 | FPL public API | reading a squad from a team ID | built |
-| Airflow 3.4 (Docker Compose) | scheduled runs: daily and before each FPL deadline | built |
+| Airflow 3.4 (Docker Compose) | scheduled runs: on new source commits, daily and before each FPL deadline | built |
 | GitHub Actions | running the tests on every push | Week 3 |
 | Streamlit | user-facing app | Week 4 |
 
@@ -150,7 +150,7 @@ Then open http://localhost:8080 (no login locally) and switch on the `fpl_pipeli
 should_run -> extract -> load -> transform -> commit_watermark
 ```
 
-- **Every hour, `should_run` decides** (`ingestion/schedule.py`): run if the last successful run is more than 24 hours old (daily refresh), or once in the 3 hours before an FPL deadline. The deadlines come from the FPL API, so midweek gameweeks are handled like weekend ones; if the API is down, the deadlines already in `silver.gameweeks` are used. Otherwise the task exits with code 99 and Airflow marks the rest of the run as skipped.
+- **Every hour, `should_run` decides** (`ingestion/schedule.py`): run if the source repo has a new commit (checked with `git ls-remote`, which downloads nothing), if the last successful run is more than 24 hours old (daily refresh), or once in the 3 hours before an FPL deadline. The deadlines come from the FPL API, so midweek gameweeks are handled like weekend ones; if the API is down, the deadlines already in `silver.gameweeks` are used. Otherwise the task exits with code 99 and Airflow marks the rest of the run as skipped.
 - **Each stage is its own task** with 2 retries, 2 minutes apart. A failed stage is retried on its own; every stage is safe to repeat (upserts, the run log is an upsert per run and stage).
 - **The watermark is the last task.** If a stage fails for good, the file hashes are not saved, and the next run processes the same files again.
 - The stages run as separate processes, so extract passes the source commit and the changed files to the next tasks in a small run-state file (`data/runs/<run_id>.json`), removed by the last task.
