@@ -6,7 +6,7 @@ The answer is one verdict per gameweek, with the numbers behind it: *transfer X 
 
 Data engineering capstone project · Houssem Manai · Garlic-Runs cohort
 
-> **Status:** the pipeline runs end to end, from the source files to a transfer verdict for a real FPL team (Week 2). Scheduling with Airflow, recovery tests and CI come next, then a Streamlit app.
+> **Status:** the pipeline runs end to end, from the source files to a transfer verdict for a real FPL team, and Airflow runs it on a schedule (daily and before each FPL deadline). A Streamlit dashboard comes next.
 
 ## Architecture
 
@@ -21,13 +21,13 @@ flowchart LR
     D --> G[(Gold<br/>projections)]
     G --> A[Advisor<br/>transfer verdict]
     F[FPL API<br/>squad by team ID] --> A
-    AF[Airflow] -.-> E
+    AF[Airflow<br/>hourly check, daily + pre-deadline runs] --> E
     G -.-> ST[Streamlit app]
 ```
 
 A ten-minute walkthrough of the whole flow is in [docs/demo.md](docs/demo.md), and the reasons behind the main choices in [docs/design_decisions.md](docs/design_decisions.md).
 
-Solid arrows are built and working. Dashed arrows are planned (Airflow in Week 3, Streamlit in Week 4). The original design diagrams are in [docs/architecture.png](docs/architecture.png) and [docs/flow.png](docs/flow.png).
+Solid arrows are built and working. The dashed arrow is planned (the Streamlit dashboard). The original design diagrams are in [docs/architecture.png](docs/architecture.png) and [docs/flow.png](docs/flow.png).
 
 ## Tech stack
 
@@ -39,7 +39,7 @@ Solid arrows are built and working. Dashed arrows are planned (Airflow in Week 3
 | dbt (dbt-postgres) | gold models, scoring rules as a seed, data tests | built |
 | pytest | unit, rule and reconciliation tests | built |
 | FPL public API | reading a squad from a team ID | built |
-| Airflow | scheduled runs before each deadline | Week 3 |
+| Airflow 3.4 (Docker Compose) | scheduled runs: daily and before each FPL deadline | built |
 | GitHub Actions | running the tests on every push | Week 3 |
 | Streamlit | user-facing app | Week 4 |
 
@@ -51,8 +51,8 @@ Solid arrows are built and working. Dashed arrows are planned (Airflow in Week 3
 - [x] Gold layer in dbt: form, availability, team strength, fixtures, projections, prediction history
 - [x] Transfer verdict from a team ID, with timing and data freshness messages ([Week 2 status](docs/week2_status.md))
 - [x] Chips: availability checked first, Bench Boost timing advice, short recommendation with the reasons ([design decisions](docs/design_decisions.md))
-- [ ] Triple Captain, Free Hit and Wildcard timing advice
-- [ ] Airflow schedule from the FPL deadlines
+- [x] Timing advice for all four chips, with one chip per gameweek and use-it-or-lose-it
+- [x] Airflow: one task per stage, daily and pre-deadline runs from the FPL API, retries
 - [ ] Recovery tests (failed download, failed dbt build, rerun) and CI
 - [ ] Accuracy check: saved projections against real points
 - [ ] Streamlit app: verdict, squad, points breakdown, fixture heatmap
@@ -71,7 +71,7 @@ scripts/     Week 1 feasibility tests (exploration, backtest, transfer example)
 ingestion/   extract, validation, quarantine, silver load   (Week 2)
 dbt/         gold models, scoring rules, tests              (Week 2)
 advisor/     team-ID import and transfer verdict            (Week 2)
-airflow/     DAGs scheduled from the FPL deadlines           (Week 3, planned)
+orchestration/  Airflow: the DAG, its Docker image, the setup of its database
 app/         Streamlit dashboard                             (Week 4, planned)
 tests/       pytest tests                                    (Weeks 2–3)
 ```
@@ -130,11 +130,44 @@ Scoring values (goal points, clean-sheet points, defensive-contribution threshol
 
 **Tests:** dbt runs schema tests (unique and not-null keys, accepted positions, team-code relationships) and business-rule tests in `dbt/tests/` (availability between 0 and 1, injured players project 0, plausible projections, exactly 3 upcoming gameweeks, multipliers within limits, every team has a strength). `tests/test_gold_reconciliation.py` recomputes every player's projection independently in pandas and checks that it matches the SQL.
 
-The verdict has its own tests in `tests/test_decide.py` (thresholds, the hit and its margin, budget, club limit, an injured player, a bench upgrade, the XI formation, several free transfers, wildcard). `tests/test_timing.py` checks these messages with fixed dates, `tests/test_chips.py` the chip availability and Bench Boost advice, and `tests/test_report.py` the short recommendation text. `tests/test_selling.py` checks the selling price and `tests/test_fpl_api.py` reads sample API answers, so no network is needed.
+The verdict has its own tests in `tests/test_decide.py` (thresholds, the hit and its margin, budget, club limit, an injured player, a bench upgrade, the XI formation, several free transfers, wildcard). `tests/test_schedule.py` checks when the pipeline runs (daily, before deadlines, midweek), `tests/test_stages.py` the run-state file, and `tests/test_dag.py` the DAG's shape (it runs where Airflow is installed and is skipped elsewhere). `tests/test_timing.py` checks these messages with fixed dates, `tests/test_chips.py` the chip availability, the timing advice for each chip and the rules across chips, and `tests/test_report.py` the short recommendation text. `tests/test_selling.py` checks the selling price and `tests/test_fpl_api.py` reads sample API answers, so no network is needed.
 
 **Design note:** the source's Elo columns are empty this season, so fixture difficulty uses team strength calculated from our own xG data. A dbt warning reports it if Elo is filled again.
 
 To run dbt by hand: `set -a; source .env; set +a; dbt build --project-dir dbt --profiles-dir dbt`
+
+## Run it on a schedule with Airflow
+
+```bash
+docker compose --profile airflow up -d --build     # first time: builds the image (a few minutes)
+```
+
+Then open http://localhost:8080 (no login locally) and switch on the `fpl_pipeline` DAG. To stop Airflow and keep only the database: `docker compose stop airflow`. Once started, it comes back by itself whenever Docker starts, until you stop it. Airflow needs a few GB of memory; close other heavy apps while it runs. If port 8080 is taken (for example by another Airflow), stop that one or change the left number in `ports:`.
+
+**How the DAG works** (`orchestration/dags/fpl_pipeline.py`):
+
+```
+should_run -> extract -> load -> transform -> commit_watermark
+```
+
+- **Every hour, `should_run` decides** (`ingestion/schedule.py`): run if the last successful run is more than 24 hours old (daily refresh), or once in the 3 hours before an FPL deadline. The deadlines come from the FPL API, so midweek gameweeks are handled like weekend ones; if the API is down, the deadlines already in `silver.gameweeks` are used. Otherwise the task exits with code 99 and Airflow marks the rest of the run as skipped.
+- **Each stage is its own task** with 2 retries, 2 minutes apart. A failed stage is retried on its own; every stage is safe to repeat (upserts, the run log is an upsert per run and stage).
+- **The watermark is the last task.** If a stage fails for good, the file hashes are not saved, and the next run processes the same files again.
+- The stages run as separate processes, so extract passes the source commit and the changed files to the next tasks in a small run-state file (`data/runs/<run_id>.json`), removed by the last task.
+- **Triggered by hand**, the DAG skips the schedule check. The `full` option (Trigger with config) reprocesses every file.
+- One run at a time, no catch-up of missed hours: one up-to-date run is enough.
+
+**How it is set up:** one Airflow container (`airflow standalone`: scheduler, DAG processor and web UI in one, light enough for a laptop), using the LocalExecutor. Airflow keeps its own bookkeeping in a separate `airflow` database of the same Postgres, created on first start by `orchestration/create_airflow_db.py`. The pipeline runs in its own Python environment inside the image (`orchestration/Dockerfile`), so its libraries (pandas, dbt) never conflict with Airflow's. The project folder is shared with the container, so raw files and dbt output land in the same `data/` and `dbt/` folders as when run by hand. The database password in `.env` is part of Airflow's connection address, so keep it to letters and digits.
+
+The same stages can be run by hand, one by one, exactly as Airflow runs them:
+
+```bash
+RUN_ID=$(python -m ingestion should-run --force | tail -1)
+python -m ingestion extract --run-id $RUN_ID
+python -m ingestion load --run-id $RUN_ID
+python -m ingestion transform --run-id $RUN_ID
+python -m ingestion commit --run-id $RUN_ID
+```
 
 ## Get a transfer verdict
 
@@ -191,7 +224,16 @@ An invalid squad (not 2/5/5/3, more than three from one club), an unknown player
 
 FPL 2026/27 gives two sets of the four chips: one for GW1 to GW19 (it must be used before the GW19 deadline) and one for GW20 to GW38, with only one chip per gameweek. The advisor first reads the chips the manager has already played (FPL history endpoint) and works out which are still available in the current half. Asking for a chip that is already used stops with a clear message. With a wildcard or free hit, transfers have no hit cost and only changes worth at least one point are listed.
 
-Bench Boost is the first chip with timing advice (`advisor/chips.py`). The bench's projected points are compared over the next gameweeks within the current half: play it now if the bench projects at least 12 points and no later week is at least 2 points better, wait if a later week is clearly better, and play it in GW19 at the latest so it doesn't expire. Triple Captain, Free Hit and Wildcard timing are planned with the same approach.
+Every chip still available then gets timing advice from the same projections (`advisor/chips.py`):
+
+| Chip | Play it now when | Otherwise |
+| --- | --- | --- |
+| Bench Boost | the bench projects at least 12 points and no later week is 2 or more points better | wait for the better week, or keep it |
+| Triple Captain | the captain projects at least 9 points (about a double gameweek) and no later week is 1.5 or more better | wait for the better week, or keep it |
+| Free Hit | fewer than 11 of your 15 players are expected to play (a blank gameweek or many injuries) | keep it for the gameweek where that happens |
+| Wildcard | it adds at least 12 points over your normal transfers in the next 3 gameweeks | keep it |
+
+Two rules apply across chips: only one chip per gameweek (when two say "play now", the one worth most this week wins), and use it or lose it (when as many chips are left as gameweeks before the GW19 or GW38 deadline, the most valuable one is played now).
 
 Current limits: swaps are one for one (no selling two players to afford one expensive one), the best XI is picked on the three-gameweek total rather than week by week, and a wildcard is handled with the same step-by-step search instead of building a new squad from scratch. After a free hit, the API returns the temporary squad.
 
@@ -220,8 +262,8 @@ python scripts/squad_builder_prototype.py fpl-src/data/2026-2027   # needs: pip 
 - With a wildcard, the squad is improved one swap at a time instead of being rebuilt from scratch.
 - The number of saved free transfers is an input, because the FPL API doesn't provide it.
 - A row deleted at the source stays in silver.
+- Airflow runs locally, so it only runs while the laptop and Docker are on. Missed hours are not replayed (`catchup=False`): the next check refreshes once if the data is old.
 - The projection parameters (half-life, horizon, home advantage) are starting values. They will be checked against real points once enough predictions are saved.
-- The pipeline is started by hand until the Airflow schedule is in place.
 
 ## Data and credits
 

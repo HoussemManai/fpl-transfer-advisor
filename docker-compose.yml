@@ -1,4 +1,5 @@
-# One command to start the database: docker compose up -d
+# Database only:          docker compose up -d
+# Database + Airflow:     docker compose --profile airflow up -d --build      (Airflow UI: http://localhost:8080)
 services:
   postgres:
     image: postgres:16
@@ -13,6 +14,41 @@ services:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       retries: 10
+
+  # Airflow runs the pipeline on a schedule. Started only with the "airflow" profile (it needs a few GB of memory).
+  airflow:
+    profiles: ["airflow"]
+    build:
+      context: .
+      dockerfile: orchestration/Dockerfile
+    image: fpl-airflow:3.4.0
+    container_name: fpl-airflow
+    restart: unless-stopped      # comes back by itself when Docker starts, until you stop it
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      # inside Docker the database is reached by its service name, on its internal port
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      DATA_DIR: /opt/project/data
+      PROJECT_DIR: /opt/project
+      PIPELINE_PYTHON: /opt/airflow/pipeline-venv/bin/python
+      # Airflow's own bookkeeping, in a separate "airflow" database of the same Postgres
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: "4"   # a few workers are enough: the pipeline runs one task at a time
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/project/orchestration/dags
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"   # local only: no login screen
+    volumes:
+      - ./:/opt/project          # the project, its data/ folder and the DAG, shared with your Mac
+    ports:
+      - "8080:8080"
+    command: >
+      bash -c "/opt/airflow/pipeline-venv/bin/python /opt/project/orchestration/create_airflow_db.py
+      && airflow standalone"
 
 volumes:
   pgdata:

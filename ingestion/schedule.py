@@ -1,0 +1,60 @@
+"""
+When should the pipeline run? Airflow checks every hour and asks this module.
+
+Rules:
+- daily refresh: the last successful run is more than 24 hours old (new results, prices, injury news,
+  late corrections)
+- before each deadline: in the 3 hours before an FPL deadline, run once if no run happened in that window,
+  so the last advice before a deadline uses the freshest data. Midweek gameweeks work the same way,
+  because the deadlines come from FPL itself.
+- the first run ever: always.
+
+The deadlines come from the FPL API (bootstrap-static, the list of gameweeks). If the API can't be reached,
+the deadlines already loaded in silver.gameweeks are used instead.
+"""
+import json
+import logging
+import urllib.request
+from datetime import datetime, timedelta
+
+log = logging.getLogger("pipeline")
+
+DAILY_EVERY = timedelta(hours=24)
+BEFORE_DEADLINE = timedelta(hours=3)
+FPL_BOOTSTRAP = "https://fantasy.premierleague.com/api/bootstrap-static/"
+
+
+def decide(now: datetime, last_success: datetime | None, deadlines: list) -> tuple[bool, str]:
+    """Pure function: (run or not, the reason in plain words)."""
+    if last_success is None:
+        return True, "first run"
+    upcoming = sorted(d for d in deadlines if d > now)
+    next_deadline = upcoming[0] if upcoming else None
+    if next_deadline and next_deadline - now <= BEFORE_DEADLINE and last_success < next_deadline - BEFORE_DEADLINE:
+        return True, f"pre-deadline refresh: deadline at {next_deadline:%a %d %b %H:%M} UTC"
+    if now - last_success >= DAILY_EVERY:
+        return True, f"daily refresh: last successful run {now - last_success} ago"
+    return False, (f"up to date: last successful run {now - last_success} ago"
+                   + (f", next deadline {next_deadline:%a %d %b %H:%M} UTC" if next_deadline else ""))
+
+
+def fpl_deadlines(timeout: int = 20) -> list:
+    req = urllib.request.Request(FPL_BOOTSTRAP, headers={"User-Agent": "fpl-transfer-advisor"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        events = json.load(resp)["events"]
+    return [datetime.fromisoformat(e["deadline_time"].replace("Z", "+00:00")) for e in events if e.get("deadline_time")]
+
+
+def deadlines(conn) -> tuple[list, str]:
+    """Deadlines from the FPL API, or from silver.gameweeks if the API is unreachable."""
+    try:
+        return fpl_deadlines(), "FPL API"
+    except Exception as err:
+        log.warning("FPL API unreachable (%s), using the deadlines in silver.gameweeks", err)
+        rows = conn.execute("SELECT deadline_time FROM silver.gameweeks WHERE deadline_time IS NOT NULL").fetchall()
+        return [r[0] for r in rows], "silver.gameweeks"
+
+
+def last_success(conn) -> datetime | None:
+    return conn.execute("""SELECT max(finished_at) FROM meta.pipeline_run_log
+                           WHERE stage = 'transform' AND status = 'success'""").fetchone()[0]

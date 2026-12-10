@@ -29,7 +29,7 @@ If the source later fixes a row (adds the player), the file's content changes, i
 
 ### Do these rows matter for the predictions?
 
-No. The shots table isn't used by any gold model. Player xG and team strength come from the player match stats file, which has the same xG per player and match. The quarantined shots would only matter for shot-level analysis (for example shot maps), and for that a shot without a player is unusable anyway.
+No. The shots table isn't used by any gold model. A player's xG comes from the FPL gameweek stats file (player_gameweek), and team strength comes from the player match stats file (player_match), which sums the xG of each team's players per match. The quarantined shots would only matter for shot-level analysis (for example shot maps), and for that a shot without a player is unusable anyway.
 
 ### Why does a run stop above 5% bad rows, and why 20% for shots?
 
@@ -82,7 +82,7 @@ Make that transfer. Five is the most you can save, so not using one this week wa
 
 The first thing the advisor does is read which chips the manager already played (from the FPL history endpoint) and work out which are still available in the current half of the season (GW1 to 19, then GW20 to 38). If the user asks to play a chip that's already used, it stops with a clear message.
 
-The scope for now is **Bench Boost first**. The advisor compares the bench's projected points over the next gameweeks and says whether to play it now, wait for a better week, or use it before it expires at GW19. Only one chip per gameweek is allowed, so it won't suggest Bench Boost in a week where another chip is played. With a Wildcard or Free Hit, transfers have no hit cost. Advice for Triple Captain, Free Hit and Wildcard timing can follow the same pattern later.
+Every chip still available then gets timing advice from the same projections: Bench Boost when the bench projects at least 12 points, Triple Captain when the captain projects at least 9 (about a double gameweek), Free Hit when fewer than 11 of the 15 players are expected to play, and Wildcard when it adds at least 12 points over the normal transfers. Each waits for a clearly better week inside the current half. Across chips, only one is played per gameweek (the one worth most wins), and when as many chips are left as gameweeks before the half ends, the most valuable one is played now so none is lost. Bench Boost was built first, as agreed on 2 December; the others follow the same pattern. With a Wildcard or Free Hit played, transfers have no hit cost.
 
 ### Why a formula and not machine learning?
 
@@ -91,6 +91,20 @@ This is a data engineering project, and the decision must be explainable to the 
 ### What makes it different from other FPL tools?
 
 Most open-source FPL tools are stats dashboards: they show the data and leave the decision to the manager. This one answers the decision directly (transfer, roll or keep, plus captain and Bench Boost timing) and shows the reason behind it.
+
+## Orchestration
+
+### Why Airflow, and how is it scheduled?
+
+The data changes a few times a week and decisions are made before each deadline, so a scheduled batch is enough. Airflow checks every hour; the pipeline itself decides whether to run (`ingestion/schedule.py`): daily, and once in the 3 hours before each FPL deadline, read from the FPL API so midweek gameweeks work the same way. If the API is down, the deadlines in `silver.gameweeks` are used.
+
+### Why one task per stage?
+
+Each stage (extract, load, transform, save the watermark) is its own task, so the graph shows where a run failed and a failed stage is retried on its own (2 retries). Every stage is safe to repeat. The watermark is the last task, so a stage that fails for good leaves the file hashes unchanged and the next run redoes the work.
+
+### Why does the pipeline run in its own Python environment inside the Airflow image?
+
+Airflow pins many libraries. The pipeline needs pandas 3, dbt and psycopg 3. Keeping them in separate environments means neither can break the other; Airflow only calls the pipeline's commands.
 
 ## Infrastructure
 

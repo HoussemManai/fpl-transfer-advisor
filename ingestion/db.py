@@ -11,8 +11,11 @@ def connect() -> psycopg.Connection:
 
 
 def log_stage_start(conn, run_id, stage: str, source_commit: str | None = None) -> None:
+    # an upsert: when Airflow retries a stage of the same run, its row is reset instead of failing on the key
     conn.execute(
-        "INSERT INTO meta.pipeline_run_log (run_id, stage, source_commit, status) VALUES (%s, %s, %s, 'running')",
+        """INSERT INTO meta.pipeline_run_log (run_id, stage, source_commit, status) VALUES (%s, %s, %s, 'running')
+           ON CONFLICT (run_id, stage) DO UPDATE SET status = 'running', started_at = now(), finished_at = NULL,
+               error_message = NULL, source_commit = EXCLUDED.source_commit""",
         (run_id, stage, source_commit))
     conn.commit()
 

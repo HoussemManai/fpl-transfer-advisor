@@ -1,82 +1,89 @@
 """
 Command line entry point.
 
-    python -m ingestion run        # one pipeline run (only new or changed files)
-    python -m ingestion run --full # reprocess every file (backfill)
-    python -m ingestion transform  # only rebuild the gold layer with dbt
-    python -m ingestion status     # last runs and state summary
+    python -m ingestion run          # one pipeline run, all stages (only new or changed files)
+    python -m ingestion run --full   # reprocess every file (backfill)
+    python -m ingestion transform    # only rebuild the gold layer with dbt
+    python -m ingestion status       # last runs and state summary
+
+Used by Airflow, one stage per task (each with its own retries):
+
+    python -m ingestion should-run [--force]       # exit 0 + prints a new run id, or exit 99 = skip this hour
+    python -m ingestion extract   --run-id <id> [--full]
+    python -m ingestion load      --run-id <id>
+    python -m ingestion transform --run-id <id>
+    python -m ingestion commit    --run-id <id>    # save the watermark (file hashes): the last step
 """
+import argparse
 import logging
 import sys
 import uuid
+from datetime import datetime, timezone
 
-from . import extract as ex
-from . import load as ld
-from . import transform as tf
-from .db import connect, log_stage_end, log_stage_start
+from . import schedule
+from . import stages as st
+from .db import connect
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s | %(message)s")
 log = logging.getLogger("pipeline")
 
+SKIP = 99   # Airflow's BashOperator marks a task as skipped when it exits with 99
+
 
 def run(full: bool = False) -> int:
+    """All stages in one process. The watermark is saved only after the last stage succeeded."""
     run_id = uuid.uuid4()
     with connect() as conn:
         log.info("run %s started", run_id)
-        log_stage_start(conn, run_id, "extract")
         try:
-            commit = ex.sync_source()
-            changed, checked = ex.extract(conn, commit, full=full)
-        except Exception as err:
-            log_stage_end(conn, run_id, "extract", "failed", error=str(err))
-            log.error("extract failed: %s", err)
+            commit, changed, _ = st.do_extract(conn, run_id, full)
+            st.do_load(conn, run_id, commit, changed)
+        except Exception:
             return 1
-
-        if not changed:
-            log_stage_end(conn, run_id, "extract", "skipped", source_commit=commit, files_checked=checked, files_changed=0)
-            log.info("no changed files at commit %s, nothing to load", commit[:12])
-            return transform(conn, run_id, commit)
-
-        rows = sum(c.rows for c in changed)
-        log_stage_end(conn, run_id, "extract", "success", source_commit=commit, files_checked=checked,
-                      files_changed=len(changed), rows_read=rows)
-        log.info("commit %s: %s of %s files changed (%s new), %s rows saved to the raw layer",
-                 commit[:12], len(changed), checked, sum(c.is_new for c in changed), rows)
-
-        # validate + load into the clean (silver) layer
-        log_stage_start(conn, run_id, "load")
-        try:
-            res = ld.load(conn, run_id, ex.raw_commit_dir(commit), [c.path for c in changed], commit)
-        except Exception as err:
-            conn.rollback()
-            log_stage_end(conn, run_id, "load", "failed", source_commit=commit, error=str(err))
-            log.error("load failed, watermark NOT moved (next run retries these files): %s", err)
-            return 1
-        log_stage_end(conn, run_id, "load", "success", source_commit=commit, files_changed=res.files_loaded,
-                      rows_read=res.rows_read, rows_valid=res.rows_valid,
-                      rows_quarantined=res.rows_quarantined, rows_written=res.rows_valid)
-        log.info("load: %s files, %s rows read, %s loaded, %s quarantined",
-                 res.files_loaded, res.rows_read, res.rows_valid, res.rows_quarantined)
-
-        if transform(conn, run_id, commit) != 0:
+        if not st.do_transform(conn, run_id, commit):
             log.error("watermark NOT moved: the next run retries these files")
             return 1
-
-        # The watermark moves only after the last stage succeeded.
-        ex.commit_state(conn, changed, commit)
+        st.do_commit(conn, commit, changed)
         log.info("run %s finished", run_id)
         return 0
 
 
 def transform(conn, run_id, commit) -> int:
-    """Build the gold layer with dbt (models + tests)."""
-    log_stage_start(conn, run_id, "transform", commit)
-    res = tf.run_dbt()
-    log_stage_end(conn, run_id, "transform", "success" if res.ok else "failed", source_commit=commit,
-                  error=None if res.ok else res.summary,
-                  rows_valid=res.passed, rows_quarantined=res.warned)   # for dbt: tests passed / warnings
-    (log.info if res.ok else log.error)(res.summary)
-    return 0 if res.ok else 1
+    return 0 if st.do_transform(conn, run_id, commit) else 1
+
+
+def should_run(force: bool) -> int:
+    with connect() as conn:
+        now = datetime.now(timezone.utc)
+        times, source = schedule.deadlines(conn)
+        go, reason = (True, "started by hand") if force else schedule.decide(now, schedule.last_success(conn), times)
+    log.info("%s (deadlines from %s)", reason, source)
+    if not go:
+        return SKIP
+    print(uuid.uuid4())          # the last line of output: the run id the next tasks use
+    return 0
+
+
+def stage(name: str, run_id: str, full: bool) -> int:
+    with connect() as conn:
+        try:
+            if name == "extract":
+                commit, changed, checked = st.do_extract(conn, run_id, full)
+                st.save_state(run_id, commit, changed, checked)
+                return 0
+            commit, changed, _ = st.read_state(run_id)
+            if name == "load":
+                st.do_load(conn, run_id, commit, changed)
+                return 0
+            if name == "transform":
+                return 0 if st.do_transform(conn, run_id, commit) else 1
+            if name == "commit":
+                st.do_commit(conn, commit, changed)
+                st.state_path(run_id).unlink(missing_ok=True)
+                return 0
+        except Exception:
+            return 1
+    return 2
 
 
 def status() -> int:
@@ -98,14 +105,27 @@ def status() -> int:
     return 0
 
 
-if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
-    if cmd == "run":
-        sys.exit(run(full="--full" in sys.argv))
-    if cmd == "status":
-        sys.exit(status())
-    if cmd == "transform":
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="python -m ingestion")
+    ap.add_argument("command", nargs="?", default="run",
+                    choices=["run", "status", "transform", "should-run", "extract", "load", "commit"])
+    ap.add_argument("--run-id", help="the run id from should-run (Airflow)")
+    ap.add_argument("--full", action="store_true", help="reprocess every file")
+    ap.add_argument("--force", action="store_true", help="should-run: run even if the data is up to date")
+    a = ap.parse_args()
+    if a.command == "run":
+        return run(full=a.full)
+    if a.command == "status":
+        return status()
+    if a.command == "should-run":
+        return should_run(a.force)
+    if a.command == "transform" and not a.run_id:
         with connect() as c:
-            sys.exit(transform(c, uuid.uuid4(), None))
-    print("usage: python -m ingestion [run [--full] | transform | status]")
-    sys.exit(2)
+            return transform(c, uuid.uuid4(), None)
+    if not a.run_id:
+        ap.error(f"{a.command} needs --run-id")
+    return stage(a.command, a.run_id, a.full)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

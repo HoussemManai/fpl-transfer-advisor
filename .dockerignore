@@ -1,0 +1,9 @@
+# Keep the Docker build small: only requirements.txt is needed to build the Airflow image
+.venv/
+data/
+fpl-src/
+.git/
+dbt/target/
+dbt/logs/
+**/__pycache__/
+.env
