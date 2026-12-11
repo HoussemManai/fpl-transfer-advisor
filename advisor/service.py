@@ -119,8 +119,10 @@ def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, cho
 
 def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenths: int = 0,
            free_transfers: int | None = None, chip: str | None = None, now: datetime | None = None) -> AdviceResult:
-    """free_transfers: None = work it out from the team's history (a manual squad assumes 1)."""
-    """The whole recommendation for one squad. Raises ValueError with a user-facing message on bad input."""
+    """The whole recommendation for one squad. Raises ValueError with a user-facing message on bad input.
+
+    free_transfers: None = work it out from the team's history (a manual squad assumes 1).
+    """
     chip = (chip or "").strip().lower() or None       # "" or "  " from a form means no chip
     if chip is not None and chip not in CHIP_NAMES:
         raise ValueError(f"unknown chip '{chip}', use one of: {', '.join(CHIP_NAMES)}")

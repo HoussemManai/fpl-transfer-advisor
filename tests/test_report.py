@@ -54,3 +54,24 @@ def test_unused_free_transfers_are_saved_with_the_reason():
 def test_all_free_transfers_used_says_nothing_about_saving():
     d = Decision("TRANSFER", "", [swap("A", "B", 9.0)], captain="Cap")
     assert "Saved:" not in text(d, free_transfers=1)
+
+
+def test_bench_boost_week_still_says_how_many_transfers_to_keep():
+    d = Decision("TRANSFER", "", [swap("A", "B", 9.0)], captain="Cap")
+    assert "using 1 of your 3 free transfers, keep the other 2" in text(d, free_transfers=3, chip="bboost")
+
+
+def test_wildcard_with_five_saved_transfers_wastes_nothing():
+    d = Decision("TRANSFER", "", [swap("A", "B", 9.0)], captain="Cap")
+    t = text(d, free_transfers=5, chip="wildcard")
+    assert "would waste it" not in t and "using 1 of" not in t
+    assert "your 5 saved transfers stay as they are for next week" in t
+
+
+def test_wildcard_or_free_hit_with_no_change_keeps_the_same_count():
+    d = Decision("ROLL", "", [], best_rejected=swap("A", "B", 0.6), captain="Cap")
+    for chip in ("wildcard", "freehit"):
+        t = text(d, free_transfers=2, chip=chip)
+        assert "none needed" in t and "your 2 saved transfers stay as they are" in t
+        assert "you will have 3" not in t
+    assert "you will have 3 next week" in text(d, free_transfers=2)        # a normal week adds one
