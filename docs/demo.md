@@ -22,16 +22,13 @@ Each of the 156 source files is hashed and compared with the last run. Only chan
 python -m ingestion status
 ```
 
-One line per stage and run: files checked and changed, rows read, rows quarantined, the source commit. The first full load, later updates with a few changed files, and runs where nothing changed are all visible.
+One line per stage and run: files checked and changed, rows read, quarantined and removed, the source commit. Below it: why a failed stage failed, and the last successful run. The first full load, later updates with a few changed files, and runs where nothing changed are all visible.
 
 ## 3. Look at the quarantine
 
 ```bash
-docker exec -it fpl-postgres psql -U fpl -d fpl -c \
-"select failed_rule, count(*) from meta.quarantine_records group by 1;"
-
-docker exec -it fpl-postgres psql -U fpl -d fpl -c \
-"select source_file, failed_rule, left(row_data::text, 90) from meta.quarantine_records limit 3;"
+python -m ingestion quarantine                          # rows per rule and per file, 5 example rows
+python -m ingestion quarantine --file GW14 --examples 3   # one gameweek's file, 3 examples
 ```
 
 So far every quarantined row is a shot with no player in the source. Why these rows are kept, and why they don't affect the predictions, is explained in [design_decisions.md](design_decisions.md).
@@ -43,7 +40,7 @@ python -m advisor verdict --team-id <team id>
 python -m advisor verdict --team-id <team id> --details
 ```
 
-The first lines say which data the advice uses and which deadline it is for. Then comes the recommendation: the transfer (or save it), why, the captain and the Bench Boost advice. `--details` adds the squad, the best move in each position and where the points come from.
+The first lines say which data the advice uses and which deadline it is for. Then comes the recommendation: the transfer (or save it), why, the captain and advice on all four chips. `--details` adds the squad, the best move in each position and where the points come from.
 
 Two checks that show the rules at work:
 

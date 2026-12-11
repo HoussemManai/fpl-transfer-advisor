@@ -99,7 +99,7 @@ This is a data engineering project, and the decision must be explainable to the 
 
 ### What makes it different from other FPL tools?
 
-Most open-source FPL tools are stats dashboards: they show the data and leave the decision to the manager. This one answers the decision directly (transfer, roll or keep, plus captain and Bench Boost timing) and shows the reason behind it.
+Most open-source FPL tools are stats dashboards: they show the data and leave the decision to the manager. This one answers the decision directly (transfer, roll or keep, plus captain and chip timing) and shows the reason behind it.
 
 ## Orchestration
 

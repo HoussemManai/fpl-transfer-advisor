@@ -9,7 +9,6 @@ DB_DOWN_HINT = ("Postgres isn't reachable at {host}:{port}. Is Docker running? S
 
 
 def db_down_message(err: Exception) -> str:
-    from .config import settings
     return DB_DOWN_HINT.format(host=settings.pg_host, port=settings.pg_port) + f"\n(details: {str(err).strip().splitlines()[0]})"
 
 

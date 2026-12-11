@@ -11,7 +11,7 @@ fx as (
 league as (select avg(xg_for_per_match) as avg_xg from {{ ref('int_team_strength') }})
 select
     fx.gw, t.short_name as team, fx.team_code, o.short_name as opponent, fx.is_home,
-    round(((s.xg_for_per_match / l.avg_xg + l.avg_xg / s.xg_against_per_match) / 2
+    round(((s.xg_for_per_match / nullif(l.avg_xg, 0) + l.avg_xg / nullif(s.xg_against_per_match, 0)) / 2
            * case when fx.is_home then 1 / {{ var('home_factor') }} else {{ var('home_factor') }} end)::numeric, 2)
         as difficulty
 from fx

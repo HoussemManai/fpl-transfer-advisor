@@ -7,7 +7,8 @@ Get a transfer verdict for one squad.
     python -m advisor verdict --squad 1,2,3,...,15 --bank 1.5   # manual fallback: 15 player ids
     options: --chip wildcard|freehit|bboost|3xc   (a chip you plan to play at the next deadline)
 
-The FPL API does not tell us how many free transfers a manager has saved, so it is an input (default 1).
+Free transfers are worked out from the team's transfer history (the FPL API doesn't give them directly);
+--free-transfers overrides that. A manual squad assumes 1.
 
 This file only reads the options and prints. The work is done by advise() in service.py, which the
 Streamlit app calls too, so both always give the same answer.

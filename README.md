@@ -34,6 +34,8 @@ Needs Docker Desktop and Python 3.13.
 ```bash
 cp .env.example .env                # set a password (letters and digits)
 docker compose up -d                # Postgres on localhost:5433
+python3.13 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 
 python -m ingestion run             # load new or changed source files, build gold with dbt
@@ -69,7 +71,7 @@ RECOMMENDATION FOR THE GW15 DEADLINE
 - **Data quality**: rows that break a rule go to a quarantine table with the reason; a file that is mostly broken stops the run before anything is saved.
 - **Accuracy**: every projection is saved before the deadline and later compared with the real points and FPL's own forecast (`gold.mart_prediction_accuracy_gw`).
 
-The details are in [docs/how_it_works.md](docs/how_it_works.md), the reasons for the main choices in [docs/design_decisions.md](docs/design_decisions.md), and a 10-minute walkthrough in [docs/demo.md](docs/demo.md).
+The details are in [docs/how_it_works.md](docs/how_it_works.md), the reasons for the main choices in [docs/design_decisions.md](docs/design_decisions.md), a 10-minute walkthrough in [docs/demo.md](docs/demo.md), and what to do when something goes wrong in the [runbook](docs/runbook.md).
 
 ## Project timeline
 
@@ -90,7 +92,7 @@ dbt/            gold models, scoring rules, data tests
 advisor/        squad from the FPL API, verdict, chips; service.py is shared by the CLI and the app
 orchestration/  Airflow DAG and its Docker image
 tests/          pytest
-docs/           plan, user research, design decisions, how it works, demo
+docs/           plan, user research, design decisions, how it works, runbook, demo
 scripts/        Week 1 feasibility tests
 ```
 

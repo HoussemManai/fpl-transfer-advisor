@@ -4,7 +4,8 @@ Command line entry point.
     python -m ingestion run          # one pipeline run, all stages (only new or changed files)
     python -m ingestion run --full   # reprocess every file (backfill)
     python -m ingestion transform    # only rebuild the gold layer with dbt
-    python -m ingestion status       # last runs and state summary
+    python -m ingestion status       # last runs, why a failed stage failed, last successful run
+    python -m ingestion quarantine   # rejected rows per rule and file, with examples [--rule R] [--file F] [--examples N]
 
 Used by Airflow, one stage per task (each with its own retries):
 
@@ -152,12 +153,14 @@ def quarantine_report(rule: str | None = None, file: str | None = None, examples
         sample = conn.execute(f"""SELECT source_file, left(commit_sha, 12), failed_rule, row_data
                                   FROM meta.quarantine_records WHERE {cond}
                                   ORDER BY quarantined_at DESC, id DESC LIMIT %s""", params + [examples]).fetchall()
+        if not sample:
+            return 0
         print(f"\n{len(sample)} example rows (newest first), as they were in the source:")
         first = ["match_id", "gw", "player_id", "minute", "outcome", "xg"]      # the fields that identify a row
         for f, sha, r, data in sample:
             keys = [k for k in first if k in data] + [k for k in data if k not in first]
             fields = ", ".join(f"{k}={data[k]}" for k in keys)
-            print(f"  [{r}] {f.split('/')[-2] if '/' in f else ''}/{f.split('/')[-1]} @ {sha}: {fields[:200]}")
+            print(f"  [{r}] {'/'.join(f.split('/')[-2:])} @ {sha}: {fields[:200]}")
     return 0
 
 
@@ -177,6 +180,9 @@ def main() -> int:
     if a.command == "status":
         return status()
     if a.command == "quarantine":
+        if a.examples < 0:                      # checked before connecting to the database
+            print("--examples must be zero or greater", file=sys.stderr)
+            return 2
         return quarantine_report(a.rule, a.file, a.examples)
     if a.command == "should-run":
         return should_run(a.force)

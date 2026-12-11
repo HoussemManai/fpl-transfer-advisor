@@ -24,6 +24,29 @@ To investigate:
 
 The bookkeeping tables are created on the first database start by `sql/init/01_schemas.sql`: `meta.pipeline_state` (the file hashes), `meta.pipeline_run_log` and `meta.quarantine_records`.
 
+## The silver and meta tables (Postgres)
+
+Silver is the clean, typed copy of the source, one table per file type. Every row carries `source_commit` (the source commit it came from), `source_file` (the file it was loaded from, used to remove withdrawn rows) and `loaded_at`. Loads are upserts on the natural key.
+
+| Table | Natural key | What a row is |
+|---|---|---|
+| `silver.players` | `player_id` | a player this season: name, club (`team_code`), position |
+| `silver.teams` | `code` | a club: names and FPL strength ratings (fixtures link clubs by code, not id) |
+| `silver.gameweeks` | `gw` | a gameweek: deadline, finished or not |
+| `silver.team_history` | `player_id`, `gw` | which club a player belonged to in each gameweek (handles mid-season moves) |
+| `silver.player_gameweek` | `player_id`, `gw` | a player's FPL stats for one gameweek: minutes, points, goals, xG, price, status, injury news |
+| `silver.fixtures` | `match_id` | a match: gameweek, kickoff, home and away club, score |
+| `silver.player_match` | `player_id`, `match_id` | a player's detailed stats in one match (used for team xG strength) |
+| `silver.shots` | `match_id`, `shot_index` | one shot: player, minute, situation, outcome, xG |
+
+The `meta` schema is the pipeline's own bookkeeping:
+
+| Table | Key | What it holds |
+|---|---|---|
+| `meta.pipeline_state` | `source_path` | the watermark: the hash and source commit of the last processed version of each file |
+| `meta.pipeline_run_log` | `run_id`, `stage` | one row per stage per run: status, files and rows read, loaded, quarantined and removed, the error message |
+| `meta.quarantine_records` | `id` (unique on file, rule and row hash) | each rejected row as it was in the source, with the rule it failed, the file and the commit |
+
 ## The gold layer (dbt)
 
 | Model | Grain | What it does |
