@@ -76,6 +76,12 @@ def test_already_used_chip_is_refused(monkeypatch):
         service.advise(team_id=123, chip="bboost", now=NOW)
 
 
+@pytest.mark.parametrize("empty", ["", "  ", None])
+def test_an_empty_chip_from_a_form_means_no_chip(empty):
+    r = service.advise(squad_ids=SQUAD, chip=empty, now=NOW)
+    assert r.chosen_chip is None
+
+
 @pytest.mark.parametrize("kwargs, message", [
     (dict(squad_ids=SQUAD[:-1] + [999]), "unknown player ids: \\[999\\]"),
     (dict(squad_ids=SQUAD[:3]), "15 different players"),
