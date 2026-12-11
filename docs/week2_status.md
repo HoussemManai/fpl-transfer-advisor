@@ -1,5 +1,7 @@
 # Week 2 status
 
+*A snapshot from the end of Week 2 (early December), kept as it was. The numbers here (test counts, rows) are from that date; the README and [how_it_works.md](how_it_works.md) describe the project as it is now.*
+
 The pipeline now runs from the source data to a transfer verdict for a real FPL team. Below is each point of the Week 2 milestone and where to find it in the repo.
 
 | Milestone | Where |

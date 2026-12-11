@@ -64,7 +64,7 @@ def bench_boost_advice(c: pd.DataFrame, squad: list, gws: list, available: bool,
     """c: candidates indexed by player_id with projected_gw_1..3. gws: the gameweek numbers of those columns."""
     next_gw = gws[0]
     if not available:
-        return BenchBoostAdvice(False, f"Bench Boost already used in this half (it comes back in GW20)."
+        return BenchBoostAdvice(False, "Bench Boost already used in this half (it comes back in GW20)."
                                 if half_of(next_gw) == 1 else "Bench Boost already used this season.", {})
     half_end = HALF_LAST_GW[half_of(next_gw)]
     window = [(i, gw) for i, gw in enumerate(gws, 1) if gw <= half_end]          # stay inside the current half

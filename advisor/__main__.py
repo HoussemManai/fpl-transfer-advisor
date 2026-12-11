@@ -61,7 +61,7 @@ def print_details(d, by_id, ids, selling, gws, bench_by_gw) -> None:
         print(f"     where {s.in_name}'s points come from: goals {r.pts_goals:.1f} · assists {r.pts_assists:.1f}"
               f" · clean sheets {r.pts_clean_sheet:.1f} · defensive {r.pts_defcon:.1f} · bonus {r.pts_bonus:.1f}"
               f" · appearance {r.pts_appearance:.1f}")
-        print(f"     per gameweek: " + "  ".join(f"GW{g} {r[f'projected_gw_{j}']:.1f}" for j, g in enumerate(gws, 1))
+        print("     per gameweek: " + "  ".join(f"GW{g} {r[f'projected_gw_{j}']:.1f}" for j, g in enumerate(gws, 1))
               + f"   ·   last 3 GWs: {int(r.points_last_3)} pts")
     if d.best_rejected:
         s = d.best_rejected
