@@ -19,8 +19,8 @@ def summary(d: Decision, next_gw: int, free_transfers: int, chip: str | None,
         lines.append(f"  {CHIP_NAMES[chip]}: make these {len(d.swaps)} changes, no hit cost:")
         lines += [f"    {s.out_name} → {s.in_name}  (+{s.gain:.1f})" for s in d.swaps] or ["    none needed"]
         # the chip week keeps the saved transfers as they are: no +1, nothing used
-        lines.append(f"  Saved:     your {free_transfers} saved transfer{'s' if free_transfers != 1 else ''} "
-                     f"stay as they are for next week (a {CHIP_NAMES[chip]} week doesn't add or use any).")
+        lines.append(f"  Saved:     you keep your {free_transfers} saved transfer{'s' if free_transfers != 1 else ''} "
+                     f"for next week (a {CHIP_NAMES[chip]} week doesn't add or use any).")
     elif d.verdict == "TRANSFER":
         for s in free_swaps:
             lines.append(f"  Transfer:  {s.out_name} → {s.in_name}  "

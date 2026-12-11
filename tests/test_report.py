@@ -1,4 +1,6 @@
 """The short recommendation text: one clear line per decision."""
+import pytest
+
 from advisor.decide import Decision, Swap
 from advisor.report import summary
 
@@ -56,22 +58,24 @@ def test_all_free_transfers_used_says_nothing_about_saving():
     assert "Saved:" not in text(d, free_transfers=1)
 
 
-def test_bench_boost_week_still_says_how_many_transfers_to_keep():
+@pytest.mark.parametrize("chip", ["bboost", "3xc"])
+def test_bench_boost_or_triple_captain_week_still_says_how_many_transfers_to_keep(chip):
     d = Decision("TRANSFER", "", [swap("A", "B", 9.0)], captain="Cap")
-    assert "using 1 of your 3 free transfers, keep the other 2" in text(d, free_transfers=3, chip="bboost")
+    assert "using 1 of your 3 free transfers, keep the other 2 (3 next week)" in text(d, free_transfers=3, chip=chip)
 
 
 def test_wildcard_with_five_saved_transfers_wastes_nothing():
     d = Decision("TRANSFER", "", [swap("A", "B", 9.0)], captain="Cap")
     t = text(d, free_transfers=5, chip="wildcard")
     assert "would waste it" not in t and "using 1 of" not in t
-    assert "your 5 saved transfers stay as they are for next week" in t
+    assert "you keep your 5 saved transfers for next week (a Wildcard week doesn't add or use any)" in t
 
 
 def test_wildcard_or_free_hit_with_no_change_keeps_the_same_count():
     d = Decision("ROLL", "", [], best_rejected=swap("A", "B", 0.6), captain="Cap")
     for chip in ("wildcard", "freehit"):
         t = text(d, free_transfers=2, chip=chip)
-        assert "none needed" in t and "your 2 saved transfers stay as they are" in t
+        assert "none needed" in t and "you keep your 2 saved transfers for next week" in t
         assert "you will have 3" not in t
+        assert "you keep your 1 saved transfer for next week" in text(d, free_transfers=1, chip=chip)
     assert "you will have 3 next week" in text(d, free_transfers=2)        # a normal week adds one

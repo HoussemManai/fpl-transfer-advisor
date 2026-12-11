@@ -55,7 +55,7 @@ python -m advisor verdict --team-id <team id> --chip wildcard       # stops if t
 ## 5. Run the tests
 
 ```bash
-python -m pytest -q
+python -m pytest -q -rs     # -rs lists the skipped tests and why
 ```
 
-130 tests: hashing, validation, source corrections (withdrawn and broken rows), the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips, the shared advise() service and the recommendation text. Without Postgres or Airflow running, the tests that need them are skipped. CI starts its own Postgres, so there only the gold reconciliation and the Airflow DAG tests are skipped.
+The test suite covers hashing, validation, source corrections (withdrawn and broken rows), the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips, the shared advise() service and the recommendation text. Without Postgres or Airflow running, the tests that need them are skipped. CI starts its own Postgres, so there only the gold reconciliation and the Airflow DAG tests are skipped.
