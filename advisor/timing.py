@@ -70,12 +70,13 @@ def messages(t: Timing, now: datetime, projected_from_gw: int | None = None) -> 
         lines.append("No deadline left this season.")
     if t.last_run and now - t.last_run > STALE_AFTER:
         lines.append(f"⚠ The data is more than {int(STALE_AFTER.total_seconds() // 3600)} hours old: "
-                     f"run `python -m ingestion run` first for up-to-date advice.")
+                     f"run `python -m ingestion run` (or trigger the Airflow DAG) first for up-to-date advice.")
     return lines
 
 
 def load_timing(conn, now: datetime) -> Timing:
     gameweeks = conn.execute("select gw, deadline_time, finished from silver.gameweeks").fetchall()
+    # a run counts once its last step (saving the watermark) succeeded: the same marker the scheduler reads
     last_run = conn.execute("""select max(finished_at) from meta.pipeline_run_log
-                               where stage = 'transform' and status = 'success'""").fetchone()[0]
+                               where stage = 'commit' and status = 'success'""").fetchone()[0]
     return timing_from(gameweeks, now, last_run)

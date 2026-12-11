@@ -43,5 +43,5 @@ Free-text wishes: injury updates before deadlines, help with the captain, "two o
 | Is a hit worth it? (only 1 of 8 calculates it) | Done: a hit is only suggested when the gain is at least 6 points, and the output shows the net gain |
 | Help with the captain (2nd hardest decision) | Done: captain pick for the next gameweek |
 | Injury news before deadlines | Done: availability from the news, and the output says which deadline the advice is for. Airflow (Week 3) will refresh the data before each deadline |
-| Past accuracy builds trust (2 of 8) | Open: every prediction is saved, the accuracy check against real points is planned for Week 3 |
+| Past accuracy builds trust (2 of 8) | Done: every prediction is saved, and `gold.mart_prediction_accuracy_gw` compares it with the real points and with FPL's own forecast, per gameweek |
 | Players that alternate depending on fixtures | Open: an extension idea, not planned yet |

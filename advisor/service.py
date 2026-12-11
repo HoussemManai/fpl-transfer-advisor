@@ -1,0 +1,181 @@
+"""
+The advisor as one function: advise() takes a team id (or a manual squad) and returns everything the
+command line and the Streamlit app show. Both call it, so they always give the same answer.
+
+Order of the checks:
+  1. squad and chips from the API (or the manual squad), chips still available in this half of the season
+  2. a chosen chip must still be available, otherwise a clear error
+  3. selling prices, then the transfer decision (decide.py)
+  4. chip advice on the squad after the transfers (chips.py)
+  5. data freshness, fixtures and the "why" of each incoming player
+
+Invalid input raises ValueError with a message meant for the user (no argparse, no printing here).
+"""
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import pandas as pd
+
+from ingestion.db import connect
+
+from .chips import (CHIP_NAMES, ChipAdvice, available_chips, bench_boost_advice, bench_points,
+                    free_hit_advice, plan_chips, triple_captain_advice, wildcard_advice)
+from .decide import Decision, decide
+from .fpl_api import fetch_squad
+from .selling import selling_price, to_tenths
+from .timing import load_timing, messages
+
+ROUTES = {"pts_goals": "goals", "pts_assists": "assists", "pts_clean_sheet": "clean sheets",
+          "pts_defcon": "defensive", "pts_bonus": "bonus"}     # appearance left out: the same for every starter
+
+
+@dataclass
+class AdviceResult:
+    source: str                     # where the squad came from, in words
+    gws: list                       # the 3 gameweeks projected, e.g. [15, 16, 17]
+    ids: list                       # the 15 player ids of the squad
+    bank_tenths: int
+    free_transfers: int
+    chosen_chip: str | None         # the chip the manager plans to play, if any
+    selling: dict                   # player id -> selling price in tenths
+    decision: Decision
+    chips_available: dict | None    # chip -> still available (None for a manual squad: unknown)
+    chip_messages: list
+    bench_by_gw: dict
+    timing: object
+    timing_messages: list
+    fixtures: dict                  # (team, gw) -> ["ARS (H)", ...]
+    reasons: dict                   # incoming player id -> why line
+    candidates_by_id: pd.DataFrame = field(repr=False)
+
+
+def load_candidates() -> pd.DataFrame:
+    with connect() as conn:
+        cur = conn.execute("select * from gold.mart_transfer_candidates")
+        cols = [d.name for d in cur.description]
+        df = pd.DataFrame(cur.fetchall(), columns=cols)
+    # Postgres numeric columns arrive as Decimal objects: turn them into normal floats
+    for col in df.columns:
+        first = df[col].dropna().head(1)
+        if not first.empty and isinstance(first.iloc[0], Decimal):
+            df[col] = df[col].astype(float)
+    return df
+
+
+def load_fixtures(gws: list) -> dict:
+    """(team, gameweek) -> opponents like 'ARS (H)', from the gold fixture ticker."""
+    with connect() as conn:
+        rows = conn.execute("select team, gw, opponent, is_home from gold.mart_fixture_ticker where gw = any(%s)",
+                            (gws,)).fetchall()
+    out = {}
+    for team, gw, opp, home in rows:
+        out.setdefault((team, gw), []).append(f"{opp} ({'H' if home else 'A'})")
+    return out
+
+
+def load_freshness(now: datetime):
+    with connect() as conn:
+        return load_timing(conn, now)
+
+
+def why_line(r, gws: list, fixtures: dict) -> str:
+    """The incoming player's 3 biggest sources of points, then his next opponents."""
+    top = sorted(((r[c], name) for c, name in ROUTES.items()), reverse=True)[:3]
+    opponents = [", ".join(fixtures.get((r.team, gw), ["no match"])) for gw in gws]
+    return (" · ".join(f"{name} {pts:.1f}" for pts, name in top)
+            + "  ·  next: " + ", ".join(opponents))
+
+
+def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, chosen, available, gws, d):
+    """Advice for every chip still available. Returns (messages in display order, bench points per gameweek)."""
+    next_gw = gws[0]
+    bb = bench_boost_advice(by_id, squad_after, gws, available["bboost"])
+    if chosen:                                   # a chip is played this week: say what it does, nothing else
+        if chosen == "bboost":
+            return [f"Bench Boost this week: your bench projects {bench_points(by_id, squad_after, 'projected_gw_1'):.1f} "
+                    f"pts in GW{next_gw}."], bb.bench_by_gw
+        if chosen == "3xc":
+            best = by_id.loc[squad_after, "projected_gw_1"].idxmax()
+            return [f"Triple Captain this week on {by_id.loc[best, 'web_name']}: he projects "
+                    f"{by_id.loc[best, 'projected_gw_1']:.1f} pts in GW{next_gw}."], bb.bench_by_gw
+        return [f"{CHIP_NAMES[chosen]} this week: the changes above have no hit cost."], bb.bench_by_gw
+
+    advices = []
+    if available["bboost"]:
+        advices.append(ChipAdvice("bboost", bb.play_now, bb.bench_by_gw.get(next_gw, 0.0), bb.message))
+    if available["3xc"]:
+        advices.append(triple_captain_advice(by_id, squad_after, gws))
+    if available["freehit"]:
+        advices.append(free_hit_advice(by_id, squad_after, gws))
+    if available["wildcard"]:
+        # what a wildcard would add over the normal plan, both measured as gain in squad value
+        wc = decide(cands, ids, selling, bank, free_transfers, "wildcard")
+        extra = sum(s.gain for s in wc.swaps) - sum(s.net for s in d.swaps)
+        advices.append(wildcard_advice(extra))
+    return [a.message for a in plan_chips(advices, next_gw)], bb.bench_by_gw
+
+
+def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenths: int = 0,
+           free_transfers: int = 1, chip: str | None = None, now: datetime | None = None) -> AdviceResult:
+    """The whole recommendation for one squad. Raises ValueError with a user-facing message on bad input."""
+    if chip is not None and chip not in CHIP_NAMES:
+        raise ValueError(f"unknown chip '{chip}', use one of: {', '.join(CHIP_NAMES)}")
+    if not 0 <= free_transfers <= 5:
+        raise ValueError("free transfers must be between 0 and 5")
+    if not team_id and not squad_ids:
+        raise ValueError("give a team id or a squad of 15 player ids")
+
+    cands = load_candidates()
+    by_id = cands.set_index("player_id")
+    start_price = {pid: to_tenths(r.price - r.price_change_since_start) for pid, r in by_id.iterrows()}
+    gws = [int(by_id[f"gw_{i}"].dropna().iloc[0]) for i in (1, 2, 3)]
+
+    # 1. squad and chips
+    if team_id:
+        squad = fetch_squad(team_id)            # raises ValueError for an unknown team id
+        ids, bank = squad.player_ids, squad.bank_tenths
+        paid = dict(squad.purchase_tenths)      # from the transfer history, else the season-start price (below)
+        chips = available_chips(squad.chips_used, gws[0])
+        source = f"team id (squad of GW{squad.gameweek})"
+        if squad.active_chip:                   # the chip of the gameweek just locked: a note, not advice
+            source += f" · {CHIP_NAMES.get(squad.active_chip, squad.active_chip)} was played in GW{squad.gameweek}"
+            if squad.active_chip == "freehit":
+                source += (f", so the advice uses your normal squad (from GW{squad.gameweek - 1}), "
+                           f"which comes back next gameweek")
+    else:
+        ids = [int(x) for x in squad_ids]
+        bank, paid, chips = bank_tenths, {}, None
+        source = "manual squad (purchase price assumed = season-start price, chips assumed available)"
+
+    # 2. a chosen chip must still be available
+    if chip and chips is not None and not chips[chip]:
+        raise ValueError(f"you have already played {CHIP_NAMES[chip]} in this half of the season")
+
+    # 3. selling prices and the transfer decision
+    missing = [pid for pid in ids if pid not in by_id.index]
+    if missing:
+        raise ValueError(f"unknown player ids: {missing}")
+    paid = {pid: paid.get(pid, start_price[pid]) for pid in ids}
+    selling = {pid: selling_price(paid[pid], to_tenths(by_id.loc[pid, "price"])) for pid in ids}
+    d = decide(cands, ids, selling, bank, free_transfers, chip)      # raises ValueError for an invalid squad
+
+    # 4. chips: advice on the squad after the suggested transfers
+    squad_after = list(ids)
+    for s in d.swaps:
+        squad_after = [s.in_id if p == s.out_id else p for p in squad_after]
+    available = chips if chips is not None else {c: True for c in CHIP_NAMES}
+    chip_messages, bench_by_gw = chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers,
+                                           chip, available, gws, d)
+
+    # 5. freshness, fixtures, the why of each incoming player
+    now = now or datetime.now(timezone.utc)
+    timing = load_freshness(now)
+    fixtures = load_fixtures(gws)
+    reasons = {s.in_id: why_line(by_id.loc[s.in_id], gws, fixtures) for s in d.swaps}
+
+    return AdviceResult(source=source, gws=gws, ids=ids, bank_tenths=bank, free_transfers=free_transfers,
+                        chosen_chip=chip, selling=selling, decision=d, chips_available=chips,
+                        chip_messages=chip_messages, bench_by_gw=bench_by_gw, timing=timing,
+                        timing_messages=messages(timing, now, projected_from_gw=gws[0]),
+                        fixtures=fixtures, reasons=reasons, candidates_by_id=by_id)

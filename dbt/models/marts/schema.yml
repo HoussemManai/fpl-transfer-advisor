@@ -49,3 +49,26 @@ models:
     columns:
       - name: projected_points
         tests: [not_null]
+
+  - name: mart_prediction_accuracy
+    columns:
+      - name: prediction_key
+        tests: [unique, not_null]      # one projection per player and gameweek
+      - name: ours
+        tests: [not_null]
+      - name: actual
+        tests: [not_null]
+      - name: target_gw
+        tests:
+          - relationships:
+              arguments:
+                to: ref('dim_gameweek')
+                field: gw
+
+  - name: mart_prediction_accuracy_gw
+    columns:
+      - name: players
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['all players', 'played']

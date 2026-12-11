@@ -10,7 +10,7 @@ Cases:
 - a full reload removes rows that no current file contains
 
 The first tests need no database. The others load into Postgres inside a transaction that is rolled back
-at the end, so the real data is untouched. They are skipped without a database (CI starts one).
+at the end (force_rollback), so the real data is untouched. They are skipped without a database (CI starts one).
 """
 import uuid
 
@@ -77,8 +77,10 @@ def db(monkeypatch, tmp_path):
         return conn.execute(f"SELECT count(*) FROM silver.shots WHERE match_id = %s {where}",
                             (MATCH, *params)).fetchone()[0]
 
-    yield conn, load_version, count
-    conn.rollback()                            # nothing from these tests is kept
+    # everything the test writes happens inside this transaction, which is always rolled back:
+    # the real tables are never changed, whatever the test does or wherever it fails
+    with conn.transaction(force_rollback=True):
+        yield conn, load_version, count
     conn.close()
 
 

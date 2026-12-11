@@ -1,0 +1,88 @@
+"""
+advise(): the one function the command line and the Streamlit app both call.
+
+No database and no network: the gold table, the fixtures, the freshness query and the FPL API are replaced
+with small made-up stand-ins (monkeypatch). The squad is 2 GK, 5 DEF, 5 MID, 3 FWD, each projecting
+10 points over 3 gameweeks; one forward outside the squad projects 14, so the advice is to bring him in.
+"""
+from datetime import datetime, timezone
+
+import pandas as pd
+import pytest
+
+from advisor import service
+from advisor.fpl_api import Squad
+from advisor.timing import timing_from
+
+POSITIONS = ["Goalkeeper"] * 2 + ["Defender"] * 5 + ["Midfielder"] * 5 + ["Forward"] * 3
+SQUAD = list(range(1, 16))
+STAR = 103                                    # the forward to bring in
+NOW = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+
+
+def player(pid, pos, team, total=10.0):
+    return dict(player_id=pid, web_name=f"P{pid}", position=pos, team=team, price=5.0, price_change_since_start=0.0,
+                status="a", news=None, losing_minutes=False, points_last_3=6,
+                projected_points_total=total, projected_gw_1=total / 3, projected_gw_2=total / 3,
+                projected_gw_3=total / 3, gw_1=15, gw_2=16, gw_3=17,
+                pts_goals=total / 2, pts_assists=total / 5, pts_clean_sheet=0.0, pts_defcon=0.0,
+                pts_bonus=total / 10, pts_appearance=2.0)
+
+
+def candidates():
+    rows = [player(pid, pos, f"C{pid}") for pid, pos in zip(SQUAD, POSITIONS)]
+    rows.append(player(STAR, "Forward", "XFW", total=14.0))
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    deadlines = [(gw, datetime(2026, 12, 12 + 7 * (gw - 15), 13, 30, tzinfo=timezone.utc), gw < 15)
+                 for gw in range(14, 18)]
+    monkeypatch.setattr(service, "load_candidates", candidates)
+    monkeypatch.setattr(service, "load_fixtures", lambda gws: {("XFW", 15): ["ARS (H)"]})
+    monkeypatch.setattr(service, "load_freshness", lambda now: timing_from(deadlines, now, NOW))
+
+    def no_network(team_id):
+        raise AssertionError("the FPL API must not be called for a manual squad")
+    monkeypatch.setattr(service, "fetch_squad", no_network)
+
+
+def test_manual_squad_gets_a_transfer_with_its_reason():
+    r = service.advise(squad_ids=SQUAD, bank_tenths=15, free_transfers=1, now=NOW)
+    assert r.decision.verdict == "TRANSFER"
+    assert r.decision.swaps[0].in_id == STAR
+    assert r.gws == [15, 16, 17] and r.bank_tenths == 15
+    assert r.chips_available is None                          # unknown for a manual squad
+    assert "ARS (H)" in r.reasons[STAR]
+    assert any("GW15" in line for line in r.timing_messages)
+    assert r.selling[1] == 50                                 # no price change: sells for what it cost
+
+
+def test_team_id_uses_the_api_squad_and_its_chips(monkeypatch):
+    squad = Squad(gameweek=14, player_ids=SQUAD, bank_tenths=3, purchase_tenths={}, active_chip=None,
+                  chips_used=[("bboost", 10)])
+    monkeypatch.setattr(service, "fetch_squad", lambda team_id: squad)
+    r = service.advise(team_id=123, now=NOW)
+    assert r.bank_tenths == 3 and r.source.startswith("team id")
+    assert r.chips_available["bboost"] is False and r.chips_available["3xc"] is True
+
+
+def test_already_used_chip_is_refused(monkeypatch):
+    squad = Squad(gameweek=14, player_ids=SQUAD, bank_tenths=0, purchase_tenths={}, active_chip=None,
+                  chips_used=[("bboost", 10)])
+    monkeypatch.setattr(service, "fetch_squad", lambda team_id: squad)
+    with pytest.raises(ValueError, match="already played Bench Boost"):
+        service.advise(team_id=123, chip="bboost", now=NOW)
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    (dict(squad_ids=SQUAD[:-1] + [999]), "unknown player ids: \\[999\\]"),
+    (dict(squad_ids=SQUAD[:3]), "15 different players"),
+    (dict(squad_ids=SQUAD, chip="turbo"), "unknown chip"),
+    (dict(), "team id or a squad"),
+    (dict(squad_ids=SQUAD, free_transfers=7), "between 0 and 5"),
+])
+def test_bad_input_raises_a_clear_value_error(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        service.advise(now=NOW, **kwargs)

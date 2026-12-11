@@ -53,9 +53,19 @@ def test_keep_when_the_bench_is_weak():
 
 
 def test_last_chance_before_it_expires():
+    # GW19, the last gameweek of the half: a weak bench on its own says "keep", but it is the last chance,
+    # so plan_chips (use it or lose it) plays it
     advice = bench_boost_advice(squad_frame([1, 5, 5]), SQUAD, [19, 20, 21], available=True)     # GW19 = last
-    assert advice.play_now and "expires" in advice.message
     assert set(advice.bench_by_gw) == {19}                    # GW20 and GW21 belong to the next half
+    plan = plan_chips([ChipAdvice("bboost", advice.play_now, advice.bench_by_gw[19], advice.message)], next_gw=19)
+    assert plan[0].play_now and "expire" in plan[0].message
+
+
+def test_last_gameweek_the_most_valuable_chip_wins():
+    # GW19 with Bench Boost (+6) and Triple Captain (+8) left: only one can be played, the other expires
+    plan = plan_chips([ChipAdvice("bboost", True, 6.0, "bb"), ChipAdvice("3xc", False, 8.0, "tc")], next_gw=19)
+    assert plan[0].chip == "3xc" and plan[0].play_now
+    assert plan[1].chip == "bboost" and not plan[1].play_now and "expires unused" in plan[1].message
 
 
 def test_only_one_chip_per_gameweek():

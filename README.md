@@ -57,7 +57,7 @@ Solid arrows are built and working. The dashed arrow is planned (the Streamlit d
 - [x] Airflow: one task per stage, runs on new source commits, daily and before each deadline (FPL API), retries
 - [x] Recovery tests (failed download, failed dbt build, failed load and watermark, rerun) and a test for source corrections
 - [x] CI: GitHub Actions runs the tests on every push and pull request, with its own Postgres for the database tests
-- [ ] Accuracy check: saved projections against real points
+- [x] Accuracy check: saved projections against real points and FPL's own forecast (`mart_prediction_accuracy_gw`)
 - [ ] Streamlit app: verdict, squad, points breakdown, fixture heatmap
 - [ ] Final documentation and presentation (18 December)
 
@@ -73,7 +73,7 @@ sql/init/    database schemas and bookkeeping tables (run on first start)
 scripts/     Week 1 feasibility tests (exploration, backtest, transfer example)
 ingestion/   extract, validation, quarantine, silver load   (Week 2)
 dbt/         gold models, scoring rules, tests              (Week 2)
-advisor/     team-ID import and transfer verdict            (Week 2)
+advisor/     team-ID import and transfer verdict; service.py = advise(), shared by the CLI and the app (Week 2)
 orchestration/  Airflow: the DAG, its Docker image, the setup of its database
 app/         Streamlit dashboard                             (Week 4, planned)
 tests/       pytest tests                                    (Weeks 2–3)
@@ -129,6 +129,10 @@ Every stage writes a row to `meta.pipeline_run_log` (times in UTC).
 | `mart_transfer_candidates` | player | Everything for the transfer decision: price, status, recent points, minutes trend, projections per gameweek, value per £m, rank in position |
 | `mart_fixture_ticker` | team × next 6 gameweeks | Fixture difficulty for the heatmap |
 | `fct_prediction_history` | player × target gameweek × data state | Projections saved before each deadline (incremental), to measure accuracy later |
+| `mart_prediction_accuracy` | player × finished gameweek | Our projection (made the week before), FPL's own forecast (`ep_next`) and the real points, with both errors; flags projections saved after the deadline |
+| `mart_prediction_accuracy_gw` | finished gameweek × player group | Mean absolute error and correlation, ours against FPL's, for all players and for those who played |
+
+**How good are the projections?** `select * from gold.mart_prediction_accuracy_gw order by target_gw, players;` compares, for each finished gameweek, our projection made the week before with FPL's own forecast for the same gameweek. Only projections saved before the deadline count. Most players score 0 and are easy to predict, so the "played" rows are the fairer test. With only a few gameweeks measured so far, it shows a trend, not a proof.
 
 Scoring values (goal points, clean-sheet points, defensive-contribution thresholds) live in `dbt/seeds/scoring_rules.csv`, and the model settings (half-life, horizon, home factor) in `dbt/dbt_project.yml`, not in the SQL.
 
@@ -237,7 +241,7 @@ Every chip still available then gets timing advice from the same projections (`a
 | Free Hit | fewer than 11 of your 15 players are expected to play (a blank gameweek or many injuries) | keep it for the gameweek where that happens |
 | Wildcard | it adds at least 12 points over your normal transfers in the next 3 gameweeks | keep it |
 
-Two rules apply across chips: only one chip per gameweek (when two say "play now", the one worth most this week wins), and use it or lose it (when as many chips are left as gameweeks before the GW19 or GW38 deadline, the most valuable one is played now).
+Two rules apply across chips: only one chip per gameweek (when two say "play now", the one worth most this week wins), and use it or lose it (when as many chips are left as gameweeks before the GW19 or GW38 deadline, the most valuable one is played now, even over a chip that already said "play now": in GW19 a Triple Captain worth 8 points beats a Bench Boost worth 6, and the Bench Boost expires).
 
 Current limits: swaps are one for one (no selling two players to afford one expensive one), the best XI is picked on the three-gameweek total rather than week by week, and a wildcard is handled with the same step-by-step search instead of building a new squad from scratch. After a free hit, the API returns the temporary squad.
 

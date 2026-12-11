@@ -70,14 +70,10 @@ def bench_boost_advice(c: pd.DataFrame, squad: list, gws: list, available: bool,
     window = [(i, gw) for i, gw in enumerate(gws, 1) if gw <= half_end]          # stay inside the current half
     bench = {gw: bench_points(c, squad, f"projected_gw_{i}") for i, gw in window}
     best_gw = max(bench, key=bench.get)
-    last_chance = next_gw == half_end
 
     if other_chip_this_week:
         return BenchBoostAdvice(False, f"Not this week: only one chip per gameweek and you are playing "
                                        f"{CHIP_NAMES.get(other_chip_this_week, other_chip_this_week)}.", bench)
-    if last_chance:
-        return BenchBoostAdvice(True, f"Play Bench Boost now: GW{next_gw} is the last gameweek before it expires "
-                                      f"(bench projects {bench[next_gw]:.1f} pts).", bench)
     if bench[next_gw] >= BB_MIN_BENCH and bench[best_gw] - bench[next_gw] < BB_CLEARLY_BETTER:
         later = (f" GW{best_gw} is about the same ({bench[best_gw]:.1f}), so there is no reason to wait."
                  if best_gw != next_gw else " That's the best of the next gameweeks.")
@@ -147,26 +143,39 @@ def wildcard_advice(extra_gain: float) -> ChipAdvice:
 
 
 def plan_chips(advices: list, next_gw: int) -> list:
-    """Apply the rules across chips. advices: one ChipAdvice per chip still available. Returns them in display order."""
+    """Apply the rules across chips. advices: one ChipAdvice per chip still available. Returns them in display order.
+
+    - one chip per gameweek: when several chips want this week, the one worth most wins
+    - use it or lose it: when as many chips are left as gameweeks before they expire (GW19 / GW38), one chip
+      has to be played this week, and it is the one worth most this week, even if another chip on its own
+      would have said "play now" (so in GW19 a Triple Captain worth 8 beats a Bench Boost worth 6)
+    """
     if not advices:
         return []
     half_end = HALF_LAST_GW[half_of(next_gw)]
     weeks_left = half_end - next_gw + 1
     playing = [a for a in advices if a.play_now]
-    if not playing and len(advices) >= weeks_left:
-        # use it or lose it: as many chips as gameweeks left, so one has to be played this week
-        best = max(advices, key=lambda a: a.value)
-        best.play_now = True
-        best.message = (f"Play {CHIP_NAMES[best.chip]} this week: {len(advices)} chip(s) left and only "
-                        f"{weeks_left} gameweek(s) before they expire at the GW{half_end} deadline, one chip per "
-                        f"gameweek. This one is worth the most now.")
-        playing = [best]
-    if len(playing) > 1:
-        # only one chip per gameweek: the one worth most this week wins
+    forced = len(advices) >= weeks_left
+    if forced:
+        winner = max(advices, key=lambda a: a.value)
+        if not winner.play_now:
+            winner.play_now = True
+            winner.message = (f"Play {CHIP_NAMES[winner.chip]} this week: {len(advices)} chip(s) left and only "
+                              f"{weeks_left} gameweek(s) before they expire at the GW{half_end} deadline, one chip "
+                              f"per gameweek. This one is worth the most now.")
+    elif len(playing) > 1:
         winner = max(playing, key=lambda a: a.value)
-        for a in playing:
-            if a is not winner:
-                a.play_now = False
-                a.message = (f"Wait with {CHIP_NAMES[a.chip]}: only one chip per gameweek, and "
-                             f"{CHIP_NAMES[winner.chip]} is worth more this week.")
+    else:
+        return sorted(advices, key=lambda a: not a.play_now)
+    for a in advices:
+        if a is winner:
+            continue
+        if weeks_left == 1:
+            a.play_now = False
+            a.message = (f"{CHIP_NAMES[a.chip]} expires unused at the GW{half_end} deadline: only one chip per "
+                         f"gameweek, and {CHIP_NAMES[winner.chip]} is worth more this week.")
+        elif a.play_now:
+            a.play_now = False
+            a.message = (f"Wait with {CHIP_NAMES[a.chip]}: only one chip per gameweek, and "
+                         f"{CHIP_NAMES[winner.chip]} is worth more this week.")
     return sorted(advices, key=lambda a: not a.play_now)

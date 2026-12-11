@@ -14,7 +14,7 @@ docker compose up -d
 python -m ingestion run
 ```
 
-Each of the 156 source files is hashed and compared with the last run. Only changed files are copied to raw, validated and loaded, then dbt rebuilds the gold layer and runs its tests. If nothing changed, extract and load are skipped and only dbt runs. The last line should end with `33 passed, 1 warnings, 0 errors` (the warning is the empty Elo column in the source).
+Each of the 156 source files is hashed and compared with the last run. Only changed files are copied to raw, validated and loaded, then dbt rebuilds the gold layer and runs its tests. If nothing changed, extract and load are skipped and only dbt runs. The last line should end with `41 passed, 1 warnings, 0 errors` (the warning is the empty Elo column in the source).
 
 ## 2. See what happened
 
@@ -58,4 +58,4 @@ python -m advisor verdict --team-id <team id> --chip wildcard       # stops if t
 python -m pytest -q
 ```
 
-104 tests: hashing, validation, source corrections (withdrawn and broken rows), the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips and the recommendation text. Without Postgres or Airflow running, the tests that need them are skipped. CI starts its own Postgres, so there only the gold reconciliation and the Airflow DAG tests are skipped.
+113 tests: hashing, validation, source corrections (withdrawn and broken rows), the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips, the shared advise() service and the recommendation text. Without Postgres or Airflow running, the tests that need them are skipped. CI starts its own Postgres, so there only the gold reconciliation and the Airflow DAG tests are skipped.
