@@ -33,7 +33,7 @@ Corrections go the other way too, and silver has to follow them. Every silver ro
 
 Duplicates are only looked for among rows that passed every other rule. So if a file holds a valid shot and a broken copy with the same key, the valid one is kept and the copy is quarantined, whichever comes first.
 
-Two safety rules. A revised file that lost more than half of its rows stops the run (`ShrunkFile`) instead of deleting, because a truncated download is more likely than the source withdrawing half a gameweek. And rows no current file contains (from a file the source deleted, or loaded before lineage existed) are only removed by a full reload (`--full`), when every file has just been read. `tests/test_corrections.py` covers each case against a real Postgres, also in CI.
+Two safety rules. A revised file that lost more than half of its rows, or that became header-only after having rows, stops the run (`ShrunkFile`) instead of deleting, because a truncated download is more likely than the source withdrawing half a gameweek. The last good data stays in silver, the watermark doesn't move, and the run is red in Airflow until the source is fixed. A future gameweek file that has always been empty is simply skipped. And rows no current file contains (from a file the source deleted, or loaded before lineage existed) are only removed by a full reload (`--full`), when every file has just been read. `tests/test_corrections.py` covers each case against a real Postgres, also in CI.
 
 ### Do these rows matter for the predictions?
 

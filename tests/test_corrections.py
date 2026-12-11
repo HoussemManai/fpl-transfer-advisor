@@ -5,7 +5,8 @@ Cases:
 - a shot credited to a player on Monday, the source removes the player on Tuesday -> the player loses the credit
 - a file goes from 10 shots to 9 -> silver has 9, and reloading the same file keeps 9
 - a valid shot and a broken copy with the same key -> the valid one is kept, whichever comes first
-- a file that suddenly loses most of its rows -> the run stops instead of deleting (a broken download?)
+- a file that suddenly loses most of its rows, or becomes header-only -> the run stops instead of deleting
+  (a broken download?); a future gameweek file that has always been empty is just skipped
 - a full reload removes rows that no current file contains
 
 The first tests need no database. The others load into Postgres inside a transaction that is rolled back
@@ -118,6 +119,20 @@ def test_a_file_that_lost_most_rows_stops_the_run(db):
     with pytest.raises(ld.ShrunkFile):
         load_version(shots(5), "tuesday")                                # 5 of 30 left: a broken download?
     assert count() == 30
+
+
+def test_a_file_that_became_empty_stops_the_run(db):
+    conn, load_version, count = db
+    load_version(shots(30), "monday")
+    with pytest.raises(ld.ShrunkFile, match="now empty"):
+        load_version(shots(30).head(0), "tuesday")                       # header only, no rows
+    assert count() == 30                                                 # the last good data is kept
+
+
+def test_a_future_gameweek_that_was_always_empty_is_skipped(db):
+    conn, load_version, count = db
+    res = load_version(shots(30).head(0), "monday")                      # never had rows: normal
+    assert res.files_loaded == 0 and count() == 0
 
 
 def test_full_reload_removes_rows_no_file_contains(db):

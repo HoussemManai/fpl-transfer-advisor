@@ -9,7 +9,9 @@ Load stage: raw files of this run -> validation -> clean (silver) tables.
 - Corrections: every silver row remembers its source file. When a file is reloaded, its rows that are no
   longer in it as valid rows are deleted: a shot the source withdrew, or one that is now invalid (e.g. its
   player was removed; the new version goes to quarantine). So silver always matches the latest version of
-  each file. A file that suddenly lost more than half its rows stops the run instead (ShrunkFile).
+  each file. A file that suddenly lost more than half its rows, or became empty, stops the run instead
+  (ShrunkFile): the last good data stays and the watermark doesn't move, so the next run checks it again.
+  A future gameweek file that has always been empty is simply skipped.
 - A full reload (--full) reads every file, so it also removes rows no current file contains.
 """
 import hashlib
@@ -132,7 +134,13 @@ def load(conn, run_id, raw_commit_dir: Path, changed_paths: list[str], commit_sh
         spec = SPECS[kind_of(path)]
         seen.setdefault(spec.table, set()).add(path)
         raw = pd.read_csv(raw_commit_dir / path, dtype=str)    # read as text; validate decides the types
-        if raw.empty:                                            # future gameweek: header only
+        if raw.empty:
+            # a future gameweek is header only: nothing to load. But a file that HAD rows and is now empty
+            # is a broken download, not a real correction: stop, keep the last good data, retry next run
+            before = conn.execute(f"SELECT count(*) FROM {spec.table} WHERE source_file = %s", (path,)).fetchone()[0]
+            if before:
+                raise ShrunkFile(f"{path}: the file is now empty, {before} rows before; "
+                                 f"stopping instead of deleting (a broken download?)")
             continue
         good, bad = validate(raw, spec, current_refs(conn), gw_of(path))
         for c in spec.ints:
