@@ -1,6 +1,6 @@
 # Demo: from the source to a transfer recommendation
 
-About ten minutes. Docker Desktop must be running, and the steps in the README's "Start the database" section done once.
+About ten minutes. Docker Desktop must be running, and the steps in the README's "Quickstart" section done once.
 
 ```bash
 cd fpl-transfer-advisor
