@@ -75,6 +75,9 @@ ALTER TABLE meta.quarantine_records ADD COLUMN IF NOT EXISTS row_hash TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_quarantine_row
     ON meta.quarantine_records (source_file, failed_rule, row_hash);
 
+-- How many silver rows a load removed because the source withdrew them (see sync_file in load.py).
+ALTER TABLE meta.pipeline_run_log ADD COLUMN IF NOT EXISTS rows_removed INT DEFAULT 0;
+
 -- Lineage per row: the source file it came from. When a file is reloaded, its rows that are no longer in it
 -- (withdrawn or now invalid) are deleted, so silver always matches the latest version of each file.
 DO $$

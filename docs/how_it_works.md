@@ -14,7 +14,13 @@ The details behind the [README](../README.md): what each pipeline stage does, th
 3. **Transform.** `dbt build` creates the curated (`gold`) layer and runs its tests (see below). This stage runs on every run, even without source changes, because the projection window moves when a deadline passes.
 4. **Watermark.** `meta.pipeline_state` is updated only after every stage succeeded, so a failed run is simply redone next time.
 
-Every stage writes a row to `meta.pipeline_run_log` (times in UTC).
+Every stage writes a row to `meta.pipeline_run_log` (times in UTC): status, files and rows read, loaded, quarantined and removed, and the error message if it failed.
+
+To investigate:
+
+- `python -m ingestion status` shows the last runs stage by stage, why a failed stage failed, the last successful run and its source commit.
+- `python -m ingestion quarantine` shows the rejected rows per rule and per file, with example rows as they were in the source. Filter with `--rule "shot without player"`, `--file GW14` or `--examples 20`.
+- If Postgres isn't running, every command says so in one line (exit code 2) instead of a traceback.
 
 The bookkeeping tables are created on the first database start by `sql/init/01_schemas.sql`: `meta.pipeline_state` (the file hashes), `meta.pipeline_run_log` and `meta.quarantine_records`.
 

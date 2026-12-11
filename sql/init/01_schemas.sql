@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS meta.pipeline_run_log (
     rows_valid        INT DEFAULT 0,
     rows_quarantined  INT DEFAULT 0,
     rows_written      INT DEFAULT 0,
+    rows_removed      INT DEFAULT 0,              -- silver rows deleted because the source withdrew them
     error_message     TEXT,
     PRIMARY KEY (run_id, stage)
 );

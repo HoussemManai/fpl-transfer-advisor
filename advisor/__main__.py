@@ -112,4 +112,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import psycopg
+
+    from ingestion.db import db_down_message
+    try:
+        sys.exit(main())
+    except psycopg.OperationalError as err:       # the database is down: one clear line, not a traceback
+        print(db_down_message(err), file=sys.stderr)
+        sys.exit(2)

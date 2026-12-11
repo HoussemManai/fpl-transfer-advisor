@@ -47,6 +47,7 @@ def read_full(run_id) -> bool:
 
 def do_extract(conn, run_id, full: bool = False) -> tuple[str, list, int]:
     """Sync the source, hash the files, copy the changed ones to raw. Raises if it fails (logged)."""
+    ld.ensure_schema(conn)           # every run brings the tables up to date, even when nothing is loaded
     log_stage_start(conn, run_id, "extract")
     try:
         commit = ex.sync_source()
@@ -81,7 +82,7 @@ def do_load(conn, run_id, commit: str, changed: list, full: bool = False):
         raise
     log_stage_end(conn, run_id, "load", "success", source_commit=commit, files_changed=res.files_loaded,
                   rows_read=res.rows_read, rows_valid=res.rows_valid,
-                  rows_quarantined=res.rows_quarantined, rows_written=res.rows_valid)
+                  rows_quarantined=res.rows_quarantined, rows_written=res.rows_valid, rows_removed=res.rows_removed)
     log.info("load: %s files, %s rows read, %s loaded, %s quarantined, %s withdrawn rows removed",
              res.files_loaded, res.rows_read, res.rows_valid, res.rows_quarantined, res.rows_removed)
     return res

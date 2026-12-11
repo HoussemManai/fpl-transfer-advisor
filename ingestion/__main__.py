@@ -20,10 +20,13 @@ import sys
 import uuid
 from datetime import datetime, timezone
 
+import psycopg
+
 from . import schedule
 from . import stages as st
 from .config import settings
-from .db import connect
+from .db import connect, db_down_message
+from .load import ensure_schema
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s | %(message)s")
 log = logging.getLogger("pipeline")
@@ -92,37 +95,89 @@ def stage(name: str, run_id: str, full: bool) -> int:
     return 2
 
 
-def status() -> int:
+def status(limit: int = 12) -> int:
+    """The last runs stage by stage, why a failed stage failed, and what is in quarantine."""
     with connect() as conn:
+        ensure_schema(conn)          # adds columns from newer versions (rows_removed) even if no load ran since
         rows = conn.execute(
             """SELECT started_at, stage, status, files_checked, files_changed, rows_read, rows_quarantined,
-                      left(source_commit, 12), rows_valid
-               FROM meta.pipeline_run_log ORDER BY started_at DESC, stage LIMIT 12""").fetchall()
-        print(f"{'started (UTC)':<20} {'stage':<9} {'status':<8} {'checked':>7} {'files':>6} {'rows':>7} {'quarant.':>8}  commit")
+                      left(source_commit, 12), rows_valid, coalesce(rows_removed, 0), error_message
+               FROM meta.pipeline_run_log ORDER BY started_at DESC, stage LIMIT %s""", (limit,)).fetchall()
+        print(f"{'started (UTC)':<20} {'stage':<9} {'status':<8} {'checked':>7} {'files':>6} {'rows':>7} "
+              f"{'quarant.':>8} {'removed':>7}  commit")
         for r in rows:
             line = f"{r[0]:%Y-%m-%d %H:%M:%S}  {r[1]:<9} {r[2]:<8} "
             if r[1] == "transform":   # dbt has no files or rows: show its test results instead
-                line += f"{'dbt: ' + str(r[8] or 0) + ' passed, ' + str(r[6] or 0) + ' warn':>31}"
+                line += f"{'dbt: ' + str(r[8] or 0) + ' passed, ' + str(r[6] or 0) + ' warn':>39}"
             else:
-                line += f"{r[3] or 0:>7} {r[4] or 0:>6} {r[5] or 0:>7} {r[6] or 0:>8}"
+                line += f"{r[3] or 0:>7} {r[4] or 0:>6} {r[5] or 0:>7} {r[6] or 0:>8} {r[9]:>7}"
             print(f"{line}  {r[7]}")
+        failed = [r for r in rows if r[2] == "failed"]
+        if failed:
+            print("\nwhy it failed:")
+            for r in failed:
+                print(f"  {r[0]:%Y-%m-%d %H:%M} {r[1]}: {(r[10] or 'no message')[:300]}")
+        last_ok = conn.execute("""SELECT max(finished_at), (array_agg(left(source_commit, 12) ORDER BY finished_at DESC))[1]
+                                  FROM meta.pipeline_run_log WHERE stage = 'commit' AND status = 'success'""").fetchone()
         n = conn.execute("SELECT count(*) FROM meta.pipeline_state").fetchone()[0]
-        print(f"\nfiles tracked in pipeline_state: {n}")
+        q = conn.execute("SELECT count(*) FROM meta.quarantine_records").fetchone()[0]
+        print(f"\nlast successful run: {f'{last_ok[0]:%Y-%m-%d %H:%M} UTC, source commit {last_ok[1]}' if last_ok[0] else 'none yet'}")
+        print(f"files tracked: {n} · rows in quarantine: {q} (details: python -m ingestion quarantine)")
+    return 0
+
+
+def quarantine_report(rule: str | None = None, file: str | None = None, examples: int = 5) -> int:
+    """What is in quarantine: counts per rule and per file, then a few example rows to investigate."""
+    where, params = ["true"], []
+    if rule:
+        where.append("failed_rule = %s"); params.append(rule)
+    if file:
+        where.append("source_file ILIKE %s"); params.append(f"%{file}%")
+    cond = " AND ".join(where)
+    with connect() as conn:
+        by_rule = conn.execute(f"""SELECT failed_rule, count(*), count(DISTINCT source_file), min(quarantined_at)
+                                   FROM meta.quarantine_records WHERE {cond} GROUP BY 1 ORDER BY 2 DESC""",
+                               params).fetchall()
+        if not by_rule:
+            print("nothing in quarantine" + (" for this filter" if rule or file else ""))
+            return 0
+        print(f"{'rule':<28} {'rows':>6} {'files':>6}  first seen (UTC)")
+        for r in by_rule:
+            print(f"{r[0]:<28} {r[1]:>6} {r[2]:>6}  {r[3]:%Y-%m-%d %H:%M}")
+        by_file = conn.execute(f"""SELECT source_file, count(*) FROM meta.quarantine_records WHERE {cond}
+                                   GROUP BY 1 ORDER BY 2 DESC LIMIT 10""", params).fetchall()
+        print(f"\n{'file (top 10)':<60} {'rows':>6}")
+        for f, c in by_file:
+            print(f"{f[-60:]:<60} {c:>6}")
+        sample = conn.execute(f"""SELECT source_file, left(commit_sha, 12), failed_rule, row_data
+                                  FROM meta.quarantine_records WHERE {cond}
+                                  ORDER BY quarantined_at DESC, id DESC LIMIT %s""", params + [examples]).fetchall()
+        print(f"\n{len(sample)} example rows (newest first), as they were in the source:")
+        first = ["match_id", "gw", "player_id", "minute", "outcome", "xg"]      # the fields that identify a row
+        for f, sha, r, data in sample:
+            keys = [k for k in first if k in data] + [k for k in data if k not in first]
+            fields = ", ".join(f"{k}={data[k]}" for k in keys)
+            print(f"  [{r}] {f.split('/')[-2] if '/' in f else ''}/{f.split('/')[-1]} @ {sha}: {fields[:200]}")
     return 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="python -m ingestion")
     ap.add_argument("command", nargs="?", default="run",
-                    choices=["run", "status", "transform", "should-run", "extract", "load", "commit"])
+                    choices=["run", "status", "quarantine", "transform", "should-run", "extract", "load", "commit"])
     ap.add_argument("--run-id", help="the run id from should-run (Airflow)")
     ap.add_argument("--full", action="store_true", help="reprocess every file")
     ap.add_argument("--force", action="store_true", help="should-run: run even if the data is up to date")
+    ap.add_argument("--rule", help="quarantine: only this rule, e.g. 'shot without player'")
+    ap.add_argument("--file", help="quarantine: only files whose path contains this, e.g. GW14")
+    ap.add_argument("--examples", type=int, default=5, help="quarantine: how many example rows to show")
     a = ap.parse_args()
     if a.command == "run":
         return run(full=a.full)
     if a.command == "status":
         return status()
+    if a.command == "quarantine":
+        return quarantine_report(a.rule, a.file, a.examples)
     if a.command == "should-run":
         return should_run(a.force)
     if a.command == "transform" and not a.run_id:
@@ -134,4 +189,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except psycopg.OperationalError as err:       # the database is down: one clear line, not a traceback
+        print(db_down_message(err), file=sys.stderr)
+        sys.exit(2)

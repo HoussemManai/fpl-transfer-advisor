@@ -34,6 +34,7 @@ def pipeline(monkeypatch, tmp_path):
         yield FakeConn()
 
     monkeypatch.setattr(cli, "connect", fake_connect)
+    monkeypatch.setattr(ld, "ensure_schema", lambda conn: None)
     monkeypatch.setattr(st, "log_stage_start", lambda *a, **k: None)
     monkeypatch.setattr(st, "log_stage_end", lambda *a, **k: None)
     monkeypatch.setattr(st, "state_path", lambda run_id: tmp_path / "runs" / f"{run_id}.json")

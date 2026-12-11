@@ -4,6 +4,15 @@ import psycopg
 from .config import settings
 
 
+DB_DOWN_HINT = ("Postgres isn't reachable at {host}:{port}. Is Docker running? Start the database with "
+                "`docker compose up -d` and check it with `docker compose ps` (fpl-postgres should be healthy).")
+
+
+def db_down_message(err: Exception) -> str:
+    from .config import settings
+    return DB_DOWN_HINT.format(host=settings.pg_host, port=settings.pg_port) + f"\n(details: {str(err).strip().splitlines()[0]})"
+
+
 def connect() -> psycopg.Connection:
     # every session in UTC, like the FPL deadlines (the dashboard converts to local time)
     return psycopg.connect(host=settings.pg_host, port=settings.pg_port, dbname=settings.pg_db,

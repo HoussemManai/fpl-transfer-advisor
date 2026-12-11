@@ -50,7 +50,7 @@ docker compose --profile airflow up -d --build    # first time takes a few minut
 
 Then open http://localhost:8080 and switch on `fpl_pipeline`. Every hour it checks whether there's anything to do: a new commit in the source, an FPL deadline less than 3 hours away (deadlines come from the FPL API), or data older than a day. Otherwise it skips.
 
-Other commands: `python -m ingestion status` (last runs), `python -m ingestion run --full` (reprocess everything), `python -m pytest -q -rs` (tests).
+Other commands: `python -m ingestion status` (last runs, and why a failed one failed), `python -m ingestion quarantine` (rejected rows per rule and file, with examples), `python -m ingestion run --full` (reprocess everything), `python -m pytest -q -rs` (tests).
 
 ## Example
 
