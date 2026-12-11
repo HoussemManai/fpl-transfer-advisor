@@ -20,6 +20,12 @@ Rules (from the Week 1 plan, section 5):
 - Without a free transfer: only if gain >= 4 (the hit) + 2 (safety margin, projections are not exact).
 - Several free transfers: best swap first, update bank and club counts, search again.
 - Wildcard / Free Hit: no hit cost, every change gaining at least 1 point is listed.
+
+Chips change what a squad is worth (the swap search itself stays the same):
+- Free Hit: the squad is only kept for one gameweek, so only the next gameweek counts (projected_gw_1).
+  A player with great fixtures next month is no use for a one-week team.
+- Bench Boost: in the next gameweek all 15 players score, so the bench counts fully for that week;
+  the two weeks after are valued as usual.
 """
 from dataclasses import dataclass, field
 
@@ -86,10 +92,24 @@ def best_xi(points: pd.Series, positions: pd.Series) -> list:
     return gk + xi
 
 
+def value_columns(c: pd.DataFrame, chip: str | None) -> pd.DataFrame:
+    """Adds the points the valuation uses: value_pts (best XI + bench share) and full_pts (all 15 count)."""
+    chip = (chip or "").lower()
+    total = c.projected_points_total.fillna(0)
+    week1 = c.projected_gw_1.fillna(0) if "projected_gw_1" in c else total * 0
+    if chip == "freehit":
+        return c.assign(value_pts=week1, full_pts=0.0)
+    if chip == "bboost":
+        return c.assign(value_pts=(total - week1).clip(lower=0), full_pts=week1)
+    return c.assign(value_pts=total, full_pts=0.0)
+
+
 def squad_value(c: pd.DataFrame, squad: list) -> float:
-    pts = c.loc[squad, "projected_points_total"]
+    if "value_pts" not in c:
+        c = value_columns(c, None)
+    pts = c.loc[squad, "value_pts"]
     xi = best_xi(pts, c.loc[squad, "position"])
-    return pts[xi].sum() + BENCH_WEIGHT * pts.drop(xi).sum()
+    return c.loc[squad, "full_pts"].sum() + pts[xi].sum() + BENCH_WEIGHT * pts.drop(xi).sum()
 
 
 def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int) -> list:
@@ -106,7 +126,7 @@ def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int) -> l
         counts_after = pool.team.map(team_counts).fillna(0) - (pool.team == out.team).astype(int)
         pool = pool[counts_after < 3]
         best = None
-        for rid in pool.projected_points_total.nlargest(REPLACEMENTS_TRIED).index:
+        for rid in (pool.value_pts + pool.full_pts).nlargest(REPLACEMENTS_TRIED).index:
             gain = squad_value(c, [rid if p == out_id else p for p in squad]) - base
             if best is None or gain > best[1]:
                 best = (rid, gain)
@@ -140,6 +160,7 @@ def decide(candidates: pd.DataFrame, squad_ids: list, selling_tenths: dict, bank
     if missing:
         raise ValueError(f"players not found in the projections: {missing}")
     check_squad(c, squad_ids)
+    c = value_columns(c, chip)
 
     squad, selling, bank = list(squad_ids), dict(selling_tenths), bank_tenths
     unlimited = (chip or "").lower() in UNLIMITED_CHIPS

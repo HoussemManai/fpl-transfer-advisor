@@ -33,3 +33,9 @@ def test_schedule_check_can_skip_the_run(dag):
 def test_one_run_at_a_time_and_retries(dag):
     assert dag.max_active_runs == 1 and not dag.catchup
     assert dag.get_task("load").retries == 2
+
+
+def test_only_should_run_pushes_to_xcom(dag):
+    assert dag.get_task("should_run").do_xcom_push
+    for task_id in ("extract", "load", "transform", "commit_watermark"):
+        assert not dag.get_task(task_id).do_xcom_push

@@ -7,11 +7,15 @@ FPL 2026/27 rules (official):
 - Second set: GW20 to GW38.
 - Only one chip per gameweek.
 
-Scope for now: availability of all four chips is checked first, and only Bench Boost gets advice
-on when to play it. Triple Captain, Free Hit and Wildcard advice can follow the same pattern later.
-
-Bench Boost adds the points of the four bench players. So the advice compares the bench's projected
-points in each of the next gameweeks (within the current half) and picks the best one.
+Availability of all four chips is checked first. Each chip then gets timing advice from the same projections:
+- Bench Boost adds the bench's points: play it in the week the bench projects the most (at least 12).
+- Triple Captain adds the captain's points once more: play it in the week the captain projects the most (at least 9,
+  about a double gameweek).
+- Free Hit gives a one-week squad: play it in a week when fewer than 11 of your 15 players are expected to play
+  (a blank gameweek or many injuries).
+- Wildcard gives unlimited free transfers: suggest it when it adds at least 12 points over the normal transfers.
+Then two rules across chips (plan_chips): only one chip per gameweek (the one worth most wins), and use it or lose it
+(as many chips left as gameweeks before the half ends: one must be played now).
 """
 from dataclasses import dataclass
 
@@ -23,6 +27,11 @@ CHIP_NAMES = {"wildcard": "Wildcard", "freehit": "Free Hit", "bboost": "Bench Bo
 HALF_LAST_GW = {1: 19, 2: 38}
 BB_MIN_BENCH = 12.0     # play Bench Boost when the bench projects at least this (about 3 points per bench player)
 BB_CLEARLY_BETTER = 2.0 # a later week is only worth waiting for if its bench projects at least 2 points more
+TC_MIN_CAPTAIN = 9.0    # play Triple Captain when the captain projects at least this in one gameweek
+TC_CLEARLY_BETTER = 1.5 # a later week is only worth waiting for if the captain projects at least 1.5 more
+FH_MIN_PLAYING = 11     # play Free Hit when fewer than 11 of your 15 players are expected to play
+WC_MIN_EXTRA = 12.0     # suggest Wildcard when it adds at least 12 points over the normal transfers (3 gameweeks)
+FREE_HIT_PRIORITY = 100.0   # a squad that can't field 11 players comes before any other chip
 
 
 def half_of(gw: int) -> int:
@@ -80,3 +89,84 @@ def bench_boost_advice(c: pd.DataFrame, squad: list, gws: list, available: bool,
     return BenchBoostAdvice(False, f"Keep Bench Boost: your bench projects only {bench[next_gw]:.1f} pts in GW{next_gw} "
                                    f"(worth playing from about {BB_MIN_BENCH:.0f}). It must be used before the "
                                    f"GW{half_end} deadline.", bench)
+
+
+@dataclass
+class ChipAdvice:
+    chip: str
+    play_now: bool
+    value: float      # points the chip should add this week; decides which chip wins when two compete
+    message: str
+
+
+def _window(gws: list) -> list:
+    """(column index, gameweek) pairs inside the current half: chips can't be carried into the next half."""
+    half_end = HALF_LAST_GW[half_of(gws[0])]
+    return [(i, gw) for i, gw in enumerate(gws, 1) if gw <= half_end]
+
+
+def triple_captain_advice(c: pd.DataFrame, squad: list, gws: list) -> ChipAdvice:
+    next_gw = gws[0]
+    captain = {gw: float(c.loc[squad, f"projected_gw_{i}"].fillna(0).max()) for i, gw in _window(gws)}
+    names = {gw: c.loc[c.loc[squad, f"projected_gw_{i}"].fillna(0).idxmax(), "web_name"] for i, gw in _window(gws)}
+    best_gw = max(captain, key=captain.get)
+    now = captain[next_gw]
+    if now >= TC_MIN_CAPTAIN and captain[best_gw] - now < TC_CLEARLY_BETTER:
+        return ChipAdvice("3xc", True, now, f"Play Triple Captain this week on {names[next_gw]}: "
+                                            f"he projects {now:.1f} pts in GW{next_gw}.")
+    if best_gw != next_gw and captain[best_gw] >= TC_MIN_CAPTAIN:
+        return ChipAdvice("3xc", False, now, f"Keep Triple Captain for GW{best_gw}: {names[best_gw]} projects "
+                                             f"{captain[best_gw]:.1f} pts then, {now:.1f} for your captain this week.")
+    return ChipAdvice("3xc", False, now, f"Keep Triple Captain: your captain projects {now:.1f} pts in GW{next_gw} "
+                                         f"(worth playing from about {TC_MIN_CAPTAIN:.0f}, e.g. a double gameweek).")
+
+
+def free_hit_advice(c: pd.DataFrame, squad: list, gws: list) -> ChipAdvice:
+    next_gw = gws[0]
+    playing = {gw: int((c.loc[squad, f"projected_gw_{i}"].fillna(0) > 0.05).sum()) for i, gw in _window(gws)}
+    worst_gw = min(playing, key=playing.get)
+    if playing[next_gw] < FH_MIN_PLAYING:
+        return ChipAdvice("freehit", True, FREE_HIT_PRIORITY,
+                          f"Play Free Hit this week: only {playing[next_gw]} of your 15 players are expected to "
+                          f"play in GW{next_gw}.")
+    if playing[worst_gw] < FH_MIN_PLAYING:
+        return ChipAdvice("freehit", False, 0.0, f"Keep Free Hit for GW{worst_gw}: only {playing[worst_gw]} of your "
+                                                 f"players are expected to play then.")
+    return ChipAdvice("freehit", False, 0.0, "Keep Free Hit: enough of your players are expected to play in each of "
+                                             "the next gameweeks. Save it for a blank gameweek.")
+
+
+def wildcard_advice(extra_gain: float) -> ChipAdvice:
+    """extra_gain: points a wildcard adds over the normal transfers, over the next 3 gameweeks."""
+    if extra_gain >= WC_MIN_EXTRA:
+        return ChipAdvice("wildcard", True, extra_gain / 3,
+                          f"Consider your Wildcard: it would add {extra_gain:.1f} pts over your normal transfers "
+                          f"in the next 3 gameweeks (run with --chip wildcard to see the changes).")
+    return ChipAdvice("wildcard", False, extra_gain / 3,
+                      f"Keep Wildcard: it would add only {max(extra_gain, 0):.1f} pts over your normal transfers.")
+
+
+def plan_chips(advices: list, next_gw: int) -> list:
+    """Apply the rules across chips. advices: one ChipAdvice per chip still available. Returns them in display order."""
+    if not advices:
+        return []
+    half_end = HALF_LAST_GW[half_of(next_gw)]
+    weeks_left = half_end - next_gw + 1
+    playing = [a for a in advices if a.play_now]
+    if not playing and len(advices) >= weeks_left:
+        # use it or lose it: as many chips as gameweeks left, so one has to be played this week
+        best = max(advices, key=lambda a: a.value)
+        best.play_now = True
+        best.message = (f"Play {CHIP_NAMES[best.chip]} this week: {len(advices)} chip(s) left and only "
+                        f"{weeks_left} gameweek(s) before they expire at the GW{half_end} deadline, one chip per "
+                        f"gameweek. This one is worth the most now.")
+        playing = [best]
+    if len(playing) > 1:
+        # only one chip per gameweek: the one worth most this week wins
+        winner = max(playing, key=lambda a: a.value)
+        for a in playing:
+            if a is not winner:
+                a.play_now = False
+                a.message = (f"Wait with {CHIP_NAMES[a.chip]}: only one chip per gameweek, and "
+                             f"{CHIP_NAMES[winner.chip]} is worth more this week.")
+    return sorted(advices, key=lambda a: not a.play_now)

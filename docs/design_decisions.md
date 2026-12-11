@@ -19,13 +19,15 @@ Each source file type has its own rules in `ingestion/validate.py` (the `SPECS` 
 
 ### What is actually in quarantine right now?
 
-Only one rule has fired so far: **"shot without player"**, 378 rows after GW13. These are shots where the source gives no player id and no player name. The rest of the shot is there (minute, xG, outcome, match). It isn't a mismatch with a known player; the whole row simply has nobody attached.
+Only one rule has fired so far: **"shot without player"**, 441 rows after GW14 (11.4% of all shots). These are shots where the source gives no player id and no player name. The rest of the shot is there (minute, xG, outcome, match). It isn't a mismatch with a known player; the whole row simply has nobody attached.
 
 ### What happens to quarantined rows afterwards?
 
 They stay in `meta.quarantine_records` in Postgres, together with the source file, the source commit and the rule they broke. They are not loaded into silver and they are not deleted.
 
 If the source later fixes a row (adds the player), the file's content changes, its hash changes, and the next run processes the file again. The corrected row then loads normally. Nothing has to be reconciled by hand. If the source never fixes it, the row stays in quarantine as a record of what was rejected.
+
+The other direction matters too: a row that was valid before and becomes invalid. Say a shot is credited to a player on Monday, and on Tuesday the source removes the player id. Tuesday's version goes to quarantine, and the loader also deletes Monday's version from silver (same natural key, in the same transaction), so the player no longer gets credit for a shot the source took back. `tests/test_corrections.py` loads both versions and checks exactly this. Rows rejected as duplicate keys are the exception: their key belongs to a good row of the same file, which stays.
 
 ### Do these rows matter for the predictions?
 
@@ -99,6 +101,10 @@ Most open-source FPL tools are stats dashboards: they show the data and leave th
 The data changes a few times a week and decisions are made before each deadline, so a scheduled batch is enough. Airflow checks every hour; the pipeline itself decides whether to run (`ingestion/schedule.py`): when the source repo has a commit not processed yet, daily, and once in the 3 hours before each FPL deadline, read from the FPL API so midweek gameweeks work the same way. If the API is down, the deadlines in `silver.gameweeks` are used.
 
 The commit check uses `git ls-remote`, which returns the latest commit id and downloads nothing, so it is cheap to do every hour. The processed commit is the one saved with the last successful run in `meta.pipeline_run_log`. A new commit that doesn't touch this season's files starts a run that finds no changed file and finishes in seconds. If GitHub can't be reached, the decision falls back to the clock.
+
+### When is a run "successful"?
+
+Only when its last step, saving the watermark, has succeeded. That step writes a `commit` row with status `success` to `meta.pipeline_run_log`, and the scheduler reads that row (not the dbt step's) to decide whether the data is up to date and which source commit was processed. If dbt succeeds but saving the watermark fails, the run doesn't count as done and the next check runs it again.
 
 ### Why one task per stage?
 

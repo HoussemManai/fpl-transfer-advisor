@@ -2,6 +2,7 @@
 FPL pipeline, orchestrated by Airflow.
 
 Every hour, should_run asks the pipeline whether a run is needed:
+  - new data: the source repo has a commit not processed yet
   - daily refresh: the last successful run is more than 24 hours old
   - before each FPL deadline: once in the 3 hours before it (deadlines from the FPL API, so midweek gameweeks work too)
 If not, it exits with 99 and Airflow marks the rest of the run as skipped.
@@ -45,9 +46,11 @@ with DAG(
     should_run = pipeline(
         "should_run", "should-run {% if dag_run.run_type == 'manual' %}--force{% endif %}",
         retries=0, skip_on_exit_code=99)
-    extract = pipeline("extract", f"extract --run-id {RUN_ID} {{% if params.full %}}--full{{% endif %}}")
-    load = pipeline("load", f"load --run-id {RUN_ID}")
-    transform = pipeline("transform", f"transform --run-id {RUN_ID}")
-    commit_watermark = pipeline("commit_watermark", f"commit --run-id {RUN_ID}")
+    # only should_run passes a value on (the run id): the other tasks push nothing to XCom
+    extract = pipeline("extract", f"extract --run-id {RUN_ID} {{% if params.full %}}--full{{% endif %}}",
+                       do_xcom_push=False)
+    load = pipeline("load", f"load --run-id {RUN_ID}", do_xcom_push=False)
+    transform = pipeline("transform", f"transform --run-id {RUN_ID}", do_xcom_push=False)
+    commit_watermark = pipeline("commit_watermark", f"commit --run-id {RUN_ID}", do_xcom_push=False)
 
     should_run >> extract >> load >> transform >> commit_watermark

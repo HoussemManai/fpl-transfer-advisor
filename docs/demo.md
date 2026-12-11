@@ -58,4 +58,4 @@ python -m advisor verdict --team-id <team id> --chip wildcard       # stops if t
 python -m pytest -q
 ```
 
-59 tests: hashing, validation, the reconciliation of the gold projections against an independent pandas calculation, the selling price, the API reader, the transfer rules, the timing messages, the chips and the recommendation text.
+95 tests: hashing, validation, source corrections, the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips and the recommendation text. Without Postgres or Airflow running, the 3 tests that need them are skipped (as in CI).

@@ -7,7 +7,7 @@ from .decide import HIT_COST, HIT_MARGIN, MAX_SAVED_TRANSFERS, MIN_GAIN_FREE, De
 
 
 def summary(d: Decision, next_gw: int, free_transfers: int, chip: str | None,
-            chips_available: dict | None, bench_boost_message: str | None, reasons: dict | None = None) -> list:
+            chips_available: dict | None, chip_messages=None, reasons: dict | None = None) -> list:
     """reasons: incoming player id -> one short 'why' line (where his points come from, next opponents)."""
     reasons = reasons or {}
     lines = [f"RECOMMENDATION FOR THE GW{next_gw} DEADLINE"]
@@ -44,8 +44,10 @@ def summary(d: Decision, next_gw: int, free_transfers: int, chip: str | None,
                      f"to justify a -{HIT_COST} hit.{best}")
 
     lines.append(f"  Captain:   {d.captain}")
-    if bench_boost_message:
-        lines.append(f"  Chip:      {bench_boost_message}")
+    if isinstance(chip_messages, str):
+        chip_messages = [chip_messages]
+    for i, msg in enumerate(chip_messages or []):      # the chip to play now (if any) comes first
+        lines.append(f"  {'Chips:' if i == 0 else '':<10} {msg}")
     if chips_available is not None:
         left = [CHIP_NAMES[c] for c, ok in chips_available.items() if ok]
         lines.append(f"  Chips left this half: {', '.join(left) if left else 'none'}")

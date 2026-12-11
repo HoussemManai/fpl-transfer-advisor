@@ -2,6 +2,7 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Data (downloaded by the pipeline, never committed)
 fpl-src/

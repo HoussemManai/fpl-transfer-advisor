@@ -122,3 +122,25 @@ def test_best_move_is_shown_for_each_position():
     d = decide(c, SQUAD, SELL, 0, free_transfers=1)
     assert d.swaps[0].in_id == 101                              # the defender wins: +3 vs +2
     assert d.best_per_position["Midfielder"].in_id == 102
+
+
+def test_free_hit_only_counts_the_next_gameweek():
+    # two forwards outside the squad: 103 is great over 3 weeks but blanks next week, 104 is the one-week pick
+    c = make({103: {"projected_points_total": 20.0, "projected_gw_1": 0.0}},
+             extra=[dict(player_id=104, web_name="OneWeek", position="Forward", team="X9", price=5.0, status="a",
+                         news=None, projected_points_total=9.0, projected_gw_1=8.0)])
+    normal = decide(c, SQUAD, SELL, 0, free_transfers=1)
+    free_hit = decide(c, SQUAD, SELL, 0, free_transfers=1, chip="freehit")
+    assert normal.swaps[0].in_id == 103                      # normal week: the 3-week view wins
+    assert 104 in [s.in_id for s in free_hit.swaps]          # Free Hit: only next week matters
+    assert 103 not in [s.in_id for s in free_hit.swaps]
+
+
+def test_bench_boost_counts_the_bench_fully_next_week():
+    # a backup goalkeeper upgrade: worth little normally, fully worth it in a Bench Boost week
+    c = make({2: {"projected_points_total": 3.0, "projected_gw_1": 0.0},
+              100: {"projected_points_total": 6.0, "projected_gw_1": 6.0}})
+    normal = decide(c, SQUAD, SELL, 0, free_transfers=1)
+    boost = decide(c, SQUAD, SELL, 0, free_transfers=1, chip="bboost")
+    assert normal.verdict == "ROLL"                          # 0.15 x 3 points: below the 1.5 threshold
+    assert boost.verdict == "TRANSFER" and boost.swaps[0].in_id == 100

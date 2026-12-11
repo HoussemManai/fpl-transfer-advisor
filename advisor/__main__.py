@@ -25,7 +25,8 @@ import pandas as pd
 
 from ingestion.db import connect
 
-from .chips import CHIP_NAMES, available_chips, bench_boost_advice, bench_points
+from .chips import (CHIP_NAMES, ChipAdvice, available_chips, bench_boost_advice, bench_points,
+                    free_hit_advice, plan_chips, triple_captain_advice, wildcard_advice)
 from .decide import HIT_COST, HIT_MARGIN, MIN_GAIN_FREE, decide
 from .fpl_api import fetch_squad
 from .report import summary
@@ -70,6 +71,35 @@ def why_line(r, gws: list, fixtures: dict) -> str:
     opponents = [", ".join(fixtures.get((r.team, gw), ["no match"])) for gw in gws]
     return (" · ".join(f"{name} {pts:.1f}" for pts, name in top)
             + "  ·  next: " + ", ".join(opponents))
+
+
+def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, chosen, available, gws, d):
+    """Advice for every chip still available. Returns (messages in display order, bench points per gameweek)."""
+    next_gw = gws[0]
+    bb = bench_boost_advice(by_id, squad_after, gws, available["bboost"])
+    if chosen:                                   # a chip is played this week: say what it does, nothing else
+        if chosen == "bboost":
+            return [f"Bench Boost this week: your bench projects {bench_points(by_id, squad_after, 'projected_gw_1'):.1f} "
+                    f"pts in GW{next_gw}."], bb.bench_by_gw
+        if chosen == "3xc":
+            best = by_id.loc[squad_after, "projected_gw_1"].idxmax()
+            return [f"Triple Captain this week on {by_id.loc[best, 'web_name']}: he projects "
+                    f"{by_id.loc[best, 'projected_gw_1']:.1f} pts in GW{next_gw}."], bb.bench_by_gw
+        return [f"{CHIP_NAMES[chosen]} this week: the changes above have no hit cost."], bb.bench_by_gw
+
+    advices = []
+    if available["bboost"]:
+        advices.append(ChipAdvice("bboost", bb.play_now, bb.bench_by_gw.get(next_gw, 0.0), bb.message))
+    if available["3xc"]:
+        advices.append(triple_captain_advice(by_id, squad_after, gws))
+    if available["freehit"]:
+        advices.append(free_hit_advice(by_id, squad_after, gws))
+    if available["wildcard"]:
+        # what a wildcard would add over the normal plan, both measured as gain in squad value
+        wc = decide(cands, ids, selling, bank, free_transfers, "wildcard")
+        extra = sum(s.gain for s in wc.swaps) - sum(s.net for s in d.swaps)
+        advices.append(wildcard_advice(extra))
+    return [a.message for a in plan_chips(advices, next_gw)], bb.bench_by_gw
 
 
 def m(tenths: int) -> str:
@@ -176,18 +206,13 @@ def main() -> int:
     except ValueError as err:
         ap.error(str(err))
 
-    # 4. Bench Boost on the squad after the transfers
+    # 4. chips: advice on the squad after the suggested transfers
     squad_after = list(ids)
     for s in d.swaps:
         squad_after = [s.in_id if p == s.out_id else p for p in squad_after]
-    bb_available = True if chips is None else chips["bboost"]
-    if a.chip == "bboost":
-        bench_now = bench_points(by_id, squad_after, "projected_gw_1")
-        bb = None
-        bb_message, bench_by_gw = f"Bench Boost chosen: your bench projects {bench_now:.1f} pts in GW{gws[0]}.", {}
-    else:
-        bb = bench_boost_advice(by_id, squad_after, gws, bb_available, other_chip_this_week=a.chip)
-        bb_message, bench_by_gw = bb.message, bb.bench_by_gw
+    available = chips if chips is not None else {c: True for c in CHIP_NAMES}
+    chip_messages, bench_by_gw = chip_plan(cands, by_id, ids, squad_after, selling, bank, a.free_transfers,
+                                           a.chip, available, gws, d)
 
     # 5. output
     now = datetime.now(timezone.utc)
@@ -201,7 +226,7 @@ def main() -> int:
     print()
     fixtures = load_fixtures(gws)
     reasons = {s.in_id: why_line(by_id.loc[s.in_id], gws, fixtures) for s in d.swaps}
-    for line in summary(d, gws[0], a.free_transfers, a.chip, chips, bb_message, reasons):
+    for line in summary(d, gws[0], a.free_transfers, a.chip, chips, chip_messages, reasons):
         print(line)
     if a.details:
         print_details(d, by_id, ids, selling, gws, bench_by_gw)

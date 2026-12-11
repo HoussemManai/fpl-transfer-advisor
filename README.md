@@ -1,12 +1,14 @@
 # FPL Transfer Advisor
 
+![CI](https://github.com/HoussemManai/fpl-transfer-advisor/actions/workflows/ci.yml/badge.svg)
+
 A data pipeline that helps Fantasy Premier League (FPL) managers answer one question before every gameweek deadline: **should I make a transfer, and if so, who goes out and who comes in?**
 
 The answer is one verdict per gameweek, with the numbers behind it: *transfer X for Y*, *roll the transfer*, or *keep the player*.
 
 Data engineering capstone project · Houssem Manai · Garlic-Runs cohort
 
-> **Status:** the pipeline runs end to end, from the source files to a transfer verdict for a real FPL team, and Airflow runs it on a schedule (daily and before each FPL deadline). A Streamlit dashboard comes next.
+> **Status:** the pipeline runs end to end, from the source files to a transfer verdict for a real FPL team, and Airflow runs it on a schedule (on new source commits, daily and before each FPL deadline). The tests run in CI on every push. A Streamlit dashboard comes next.
 
 ## Architecture
 
@@ -37,10 +39,10 @@ Solid arrows are built and working. The dashed arrow is planned (the Streamlit d
 | Docker Compose, Postgres 16 | database for the bookkeeping, silver and gold layers | built |
 | psycopg 3, pandas | loading data and reading results | built |
 | dbt (dbt-postgres) | gold models, scoring rules as a seed, data tests | built |
-| pytest | unit, rule and reconciliation tests | built |
+| pytest | unit, rule, recovery, correction and reconciliation tests | built |
 | FPL public API | reading a squad from a team ID | built |
 | Airflow 3.4 (Docker Compose) | scheduled runs: on new source commits, daily and before each FPL deadline | built |
-| GitHub Actions | running the tests on every push | Week 3 |
+| GitHub Actions | running the tests on every push and pull request | built |
 | Streamlit | user-facing app | Week 4 |
 
 ## Roadmap
@@ -52,8 +54,9 @@ Solid arrows are built and working. The dashed arrow is planned (the Streamlit d
 - [x] Transfer verdict from a team ID, with timing and data freshness messages ([Week 2 status](docs/week2_status.md))
 - [x] Chips: availability checked first, Bench Boost timing advice, short recommendation with the reasons ([design decisions](docs/design_decisions.md))
 - [x] Timing advice for all four chips, with one chip per gameweek and use-it-or-lose-it
-- [x] Airflow: one task per stage, daily and pre-deadline runs from the FPL API, retries
-- [ ] Recovery tests (failed download, failed dbt build, rerun) and CI
+- [x] Airflow: one task per stage, runs on new source commits, daily and before each deadline (FPL API), retries
+- [x] Recovery tests (failed download, failed dbt build, failed load and watermark, rerun) and a test for source corrections
+- [x] CI: GitHub Actions runs the tests on every push and pull request
 - [ ] Accuracy check: saved projections against real points
 - [ ] Streamlit app: verdict, squad, points breakdown, fixture heatmap
 - [ ] Final documentation and presentation (18 December)
@@ -74,6 +77,7 @@ advisor/     team-ID import and transfer verdict            (Week 2)
 orchestration/  Airflow: the DAG, its Docker image, the setup of its database
 app/         Streamlit dashboard                             (Week 4, planned)
 tests/       pytest tests                                    (Weeks 2–3)
+.github/     CI: the tests on every push (GitHub Actions)
 ```
 
 ## Start the database
@@ -130,7 +134,7 @@ Scoring values (goal points, clean-sheet points, defensive-contribution threshol
 
 **Tests:** dbt runs schema tests (unique and not-null keys, accepted positions, team-code relationships) and business-rule tests in `dbt/tests/` (availability between 0 and 1, injured players project 0, plausible projections, exactly 3 upcoming gameweeks, multipliers within limits, every team has a strength). `tests/test_gold_reconciliation.py` recomputes every player's projection independently in pandas and checks that it matches the SQL.
 
-The verdict has its own tests in `tests/test_decide.py` (thresholds, the hit and its margin, budget, club limit, an injured player, a bench upgrade, the XI formation, several free transfers, wildcard). `tests/test_schedule.py` checks when the pipeline runs (daily, before deadlines, midweek), `tests/test_stages.py` the run-state file, and `tests/test_dag.py` the DAG's shape (it runs where Airflow is installed and is skipped elsewhere). `tests/test_timing.py` checks these messages with fixed dates, `tests/test_chips.py` the chip availability, the timing advice for each chip and the rules across chips, and `tests/test_report.py` the short recommendation text. `tests/test_selling.py` checks the selling price and `tests/test_fpl_api.py` reads sample API answers, so no network is needed.
+The verdict has its own tests in `tests/test_decide.py` (thresholds, the hit and its margin, budget, club limit, an injured player, a bench upgrade, the XI formation, several free transfers, wildcard, Free Hit counting only the next gameweek, Bench Boost counting the bench fully). `tests/test_schedule.py` checks when the pipeline runs (new source commit, daily, before deadlines, midweek), `tests/test_stages.py` the run-state file, `tests/test_recovery.py` what happens when a stage fails and on the rerun (the watermark is only saved at the end, the run-state file is kept for Airflow's retries), `tests/test_corrections.py` that a row withdrawn by the source is removed from silver, and `tests/test_dag.py` the DAG's shape (it runs where Airflow is installed and is skipped elsewhere). `tests/test_timing.py` checks these messages with fixed dates, `tests/test_chips.py` the chip availability, the timing advice for each chip and the rules across chips, and `tests/test_report.py` the short recommendation text. `tests/test_selling.py` checks the selling price and `tests/test_fpl_api.py` reads sample API answers, so no network is needed.
 
 **Design note:** the source's Elo columns are empty this season, so fixture difficulty uses team strength calculated from our own xG data. A dbt warning reports it if Elo is filled again.
 

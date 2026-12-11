@@ -92,8 +92,18 @@ def do_transform(conn, run_id, commit: str | None) -> bool:
     return res.ok
 
 
-def do_commit(conn, commit: str, changed: list) -> None:
-    """Save the new file hashes (the watermark). Only called after every other stage succeeded."""
-    if changed:
-        ex.commit_state(conn, changed, commit)
+def do_commit(conn, run_id, commit: str, changed: list) -> None:
+    """Save the new file hashes (the watermark). Only called after every other stage succeeded.
+    Its 'commit' row in the run log is the run's success marker: the scheduler only counts a run as done
+    once this row says success, so a run whose watermark failed to save is retried."""
+    log_stage_start(conn, run_id, "commit", commit)
+    try:
+        if changed:
+            ex.commit_state(conn, changed, commit)
+    except Exception as err:
+        conn.rollback()
+        log_stage_end(conn, run_id, "commit", "failed", source_commit=commit, error=str(err))
+        log.error("watermark NOT saved: %s", err)
+        raise
+    log_stage_end(conn, run_id, "commit", "success", source_commit=commit, files_changed=len(changed))
     log.info("watermark saved: %s file hashes at commit %s", len(changed), commit[:12])

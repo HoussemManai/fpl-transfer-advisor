@@ -75,13 +75,14 @@ def source_commit(repo: str, timeout: int = 30) -> str | None:
 
 
 def processed_commit(conn) -> str | None:
-    """The source commit of the last successful run."""
+    """The source commit of the last successful run (its watermark saved)."""
     row = conn.execute("""SELECT source_commit FROM meta.pipeline_run_log
-                          WHERE stage = 'transform' AND status = 'success' AND source_commit IS NOT NULL
+                          WHERE stage = 'commit' AND status = 'success' AND source_commit IS NOT NULL
                           ORDER BY finished_at DESC LIMIT 1""").fetchone()
     return row[0] if row else None
 
 
 def last_success(conn) -> datetime | None:
+    """When the last run finished: its last step (saving the watermark) succeeded."""
     return conn.execute("""SELECT max(finished_at) FROM meta.pipeline_run_log
-                           WHERE stage = 'transform' AND status = 'success'""").fetchone()[0]
+                           WHERE stage = 'commit' AND status = 'success'""").fetchone()[0]

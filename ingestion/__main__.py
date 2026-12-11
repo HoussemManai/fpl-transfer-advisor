@@ -44,7 +44,10 @@ def run(full: bool = False) -> int:
         if not st.do_transform(conn, run_id, commit):
             log.error("watermark NOT moved: the next run retries these files")
             return 1
-        st.do_commit(conn, commit, changed)
+        try:
+            st.do_commit(conn, run_id, commit, changed)
+        except Exception:
+            return 1
         log.info("run %s finished", run_id)
         return 0
 
@@ -63,7 +66,7 @@ def should_run(force: bool) -> int:
     log.info("%s (deadlines from %s)", reason, source)
     if not go:
         return SKIP
-    print(uuid.uuid4())          # the last line of output: the run id the next tasks use
+    print(uuid.uuid4(), flush=True)   # the last line of output: the run id the next tasks use (XCom)
     return 0
 
 
@@ -81,7 +84,7 @@ def stage(name: str, run_id: str, full: bool) -> int:
             if name == "transform":
                 return 0 if st.do_transform(conn, run_id, commit) else 1
             if name == "commit":
-                st.do_commit(conn, commit, changed)
+                st.do_commit(conn, run_id, commit, changed)
                 st.state_path(run_id).unlink(missing_ok=True)
                 return 0
         except Exception:

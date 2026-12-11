@@ -6,6 +6,9 @@ Load stage: raw files of this run -> validation -> clean (silver) tables.
   or nothing at all if something fails.
 - Upserts (INSERT ... ON CONFLICT DO UPDATE) on the natural key make reruns safe: loading the same
   file twice gives the same result, and a rewritten old gameweek simply overwrites the old values.
+- Corrections: a row that was valid before and is now invalid (e.g. the source removed the player of a shot)
+  is quarantined AND its old version is deleted from silver, so silver never keeps a value the source
+  has withdrawn. The quarantine keeps the new version for investigation.
 """
 import hashlib
 import json
@@ -58,6 +61,31 @@ def upsert(conn, table: str, df: pd.DataFrame, key: list, commit_sha: str) -> No
         cur.executemany(sql, _to_db_values(df))
 
 
+def stale_keys(bad: pd.DataFrame, spec, gw: int | None) -> list[tuple]:
+    """Natural keys of the quarantined rows, so their older (valid) versions can be removed from silver.
+    Duplicate-key rows are left out: their key belongs to a good row of the same file."""
+    rows = bad[bad._failed_rule != "duplicate key"].rename(columns=spec.columns)
+    if spec.gw_from_path:
+        rows = rows.assign(gw=gw)
+    if rows.empty or not all(k in rows for k in spec.key):
+        return []
+    keys = rows[spec.key].copy()
+    for k in spec.key:
+        keys[k] = (pd.to_numeric(keys[k], errors="coerce").astype("Int64") if k in spec.ints or k == "gw"
+                   else keys[k].astype("string").str.strip())
+    keys = keys.dropna().drop_duplicates()
+    return [tuple(v.item() if hasattr(v, "item") else v for v in row) for row in keys.itertuples(index=False)]
+
+
+def delete_keys(conn, table: str, key: list, values: list[tuple]) -> int:
+    if not values:
+        return 0
+    where = " AND ".join(f"{k} = %s" for k in key)
+    with conn.cursor() as cur:
+        cur.executemany(f"DELETE FROM {table} WHERE {where}", values)
+        return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+
+
 def quarantine(conn, run_id, source_file: str, commit_sha: str, bad: pd.DataFrame) -> None:
     """Store bad rows with the rule they failed. A row already in quarantine is not stored again."""
     rows = []
@@ -89,6 +117,7 @@ def load(conn, run_id, raw_commit_dir: Path, changed_paths: list[str], commit_sh
             upsert(conn, spec.table, good, spec.key, commit_sha)
             if len(bad):
                 quarantine(conn, run_id, path, commit_sha, bad)
+                delete_keys(conn, spec.table, spec.key, stale_keys(bad, spec, gw_of(path)))
         result.rows_read += len(raw)
         result.rows_valid += len(good)
         result.rows_quarantined += len(bad)
