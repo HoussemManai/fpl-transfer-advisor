@@ -65,7 +65,18 @@ def test_team_id_uses_the_api_squad_and_its_chips(monkeypatch):
     monkeypatch.setattr(service, "fetch_squad", lambda team_id: squad)
     r = service.advise(team_id=123, now=NOW)
     assert r.bank_tenths == 3 and r.source.startswith("team id")
+    assert r.free_transfers == 1 and r.free_transfers_source.startswith("assumed")   # no history in this squad
     assert r.chips_available["bboost"] is False and r.chips_available["3xc"] is True
+
+
+def test_free_transfers_come_from_the_history_unless_given(monkeypatch):
+    squad = Squad(gameweek=14, player_ids=SQUAD, bank_tenths=0, purchase_tenths={}, active_chip=None,
+                  chips_used=[], free_transfers=3)
+    monkeypatch.setattr(service, "fetch_squad", lambda team_id: squad)
+    r = service.advise(team_id=123, now=NOW)
+    assert r.free_transfers == 3 and r.free_transfers_source == "from your transfer history"
+    r = service.advise(team_id=123, free_transfers=1, now=NOW)                        # the manager knows better
+    assert r.free_transfers == 1 and r.free_transfers_source == "given"
 
 
 def test_already_used_chip_is_refused(monkeypatch):

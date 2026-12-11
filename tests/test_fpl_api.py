@@ -55,3 +55,61 @@ def test_after_a_free_hit_the_normal_squad_is_used():
     assert s.bank_tenths == 15
     assert s.purchase_tenths == {5: 64}
     assert s.active_chip == "freehit"
+
+
+# --- free transfers, worked out from the history -----------------------------------------------------
+
+from advisor.fpl_api import estimate_free_transfers
+
+
+def history(transfers: dict, costs: dict | None = None, chips: list | None = None, last: int = 14) -> dict:
+    """transfers / costs: gameweek -> number made / hit points paid."""
+    costs = costs or {}
+    return {"current": [{"event": gw, "event_transfers": transfers.get(gw, 0),
+                         "event_transfers_cost": costs.get(gw, 0)} for gw in range(1, last + 1)],
+            "chips": [{"name": n, "event": gw} for n, gw in (chips or [])]}
+
+
+def test_two_rolled_weeks_give_three_free_transfers():
+    # one transfer every week up to GW12, none in GW13 and GW14: 1 + 1 + 1 = 3 for GW15
+    h = history({gw: 1 for gw in range(2, 13)})
+    assert estimate_free_transfers(h, 1, 14) == 3
+
+
+def test_saved_transfers_stop_at_five():
+    assert estimate_free_transfers(history({}), 1, 14) == 5
+
+
+def test_a_hit_tells_exactly_how_many_were_free():
+    # GW14: 3 transfers and one -4 hit, so he had 2 free: none left, 1 for GW15
+    h = history({gw: 1 for gw in range(2, 14)} | {14: 3}, costs={14: 4})
+    assert estimate_free_transfers(h, 1, 14) == 1
+
+
+def test_wildcard_and_free_hit_weeks_keep_the_saved_transfers_without_adding_one():
+    # 2 saved going into GW13, wildcard in GW13 (8 changes, free): still 2 for GW14, none used, 3 for GW15
+    h = history({gw: 1 for gw in range(2, 12)} | {13: 8}, chips=[("wildcard", 13)])
+    assert estimate_free_transfers(h, 1, 14) == 3
+
+
+def test_free_hit_in_the_last_gameweek_keeps_the_count():
+    # 1 transfer in GW13 (had 1, so 0 left, +1 = 1 for GW14), Free Hit in GW14: still 1 for GW15, as the app shows
+    h = history({gw: 1 for gw in range(2, 14)} | {14: 10}, chips=[("freehit", 14)])
+    assert estimate_free_transfers(h, 1, 14) == 1
+
+
+def test_fpl_example_four_saved_before_a_free_hit_stay_four():
+    # 0 transfers GW26-GW28 after using all in GW25 -> 4 for GW29 (1 after GW25 + 3), Free Hit GW29 -> still 4 for GW30
+    h = history({gw: 1 for gw in range(2, 26)}, chips=[("freehit", 29)], last=29)
+    assert estimate_free_transfers(h, 1, 28) == 4
+    assert estimate_free_transfers(h, 1, 29) == 4
+
+
+def test_a_late_joiner_starts_with_one_after_his_first_gameweek():
+    h = history({12: 15}, last=14)                       # joined in GW12: building the squad is free
+    assert estimate_free_transfers(h, 12, 14) == 3
+
+
+def test_no_history_means_unknown():
+    assert estimate_free_transfers(None, 1, 14) is None
+

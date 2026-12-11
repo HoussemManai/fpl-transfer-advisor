@@ -37,6 +37,7 @@ class AdviceResult:
     ids: list                       # the 15 player ids of the squad
     bank_tenths: int
     free_transfers: int
+    free_transfers_source: str      # "from your transfer history", "given" or "assumed"
     chosen_chip: str | None         # the chip the manager plans to play, if any
     selling: dict                   # player id -> selling price in tenths
     decision: Decision
@@ -117,12 +118,13 @@ def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, cho
 
 
 def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenths: int = 0,
-           free_transfers: int = 1, chip: str | None = None, now: datetime | None = None) -> AdviceResult:
+           free_transfers: int | None = None, chip: str | None = None, now: datetime | None = None) -> AdviceResult:
+    """free_transfers: None = work it out from the team's history (a manual squad assumes 1)."""
     """The whole recommendation for one squad. Raises ValueError with a user-facing message on bad input."""
     chip = (chip or "").strip().lower() or None       # "" or "  " from a form means no chip
     if chip is not None and chip not in CHIP_NAMES:
         raise ValueError(f"unknown chip '{chip}', use one of: {', '.join(CHIP_NAMES)}")
-    if not 0 <= free_transfers <= 5:
+    if free_transfers is not None and not 0 <= free_transfers <= 5:
         raise ValueError("free transfers must be between 0 and 5")
     if not team_id and not squad_ids:
         raise ValueError("give a team id or a squad of 15 player ids")
@@ -138,6 +140,12 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
         ids, bank = squad.player_ids, squad.bank_tenths
         paid = dict(squad.purchase_tenths)      # from the transfer history, else the season-start price (below)
         chips = available_chips(squad.chips_used, gws[0])
+        if free_transfers is not None:
+            ft_source = "given"
+        elif squad.free_transfers is not None:
+            free_transfers, ft_source = squad.free_transfers, "from your transfer history"
+        else:
+            free_transfers, ft_source = 1, "assumed (no history)"
         source = f"team id (squad of GW{squad.gameweek})"
         if squad.active_chip:                   # the chip of the gameweek just locked: a note, not advice
             source += f" · {CHIP_NAMES.get(squad.active_chip, squad.active_chip)} was played in GW{squad.gameweek}"
@@ -147,6 +155,8 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
     else:
         ids = [int(x) for x in squad_ids]
         bank, paid, chips = bank_tenths, {}, None
+        ft_source = "given" if free_transfers is not None else "assumed"
+        free_transfers = 1 if free_transfers is None else free_transfers
         source = "manual squad (purchase price assumed = season-start price, chips assumed available)"
 
     # 2. a chosen chip must still be available
@@ -176,6 +186,7 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
     reasons = {s.in_id: why_line(by_id.loc[s.in_id], gws, fixtures) for s in d.swaps}
 
     return AdviceResult(source=source, gws=gws, ids=ids, bank_tenths=bank, free_transfers=free_transfers,
+                        free_transfers_source=ft_source,
                         chosen_chip=chip, selling=selling, decision=d, chips_available=chips,
                         chip_messages=chip_messages, bench_by_gw=bench_by_gw, timing=timing,
                         timing_messages=messages(timing, now, projected_from_gw=gws[0]),

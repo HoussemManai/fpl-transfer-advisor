@@ -48,7 +48,7 @@ The first lines say which data the advice uses and which deadline it is for. The
 Two checks that show the rules at work:
 
 ```bash
-python -m advisor verdict --team-id <team id> --free-transfers 5    # explains why a saved transfer is used now
+python -m advisor verdict --team-id <team id> --free-transfers 5    # override the number worked out from the history: explains why a saved transfer is used now
 python -m advisor verdict --team-id <team id> --chip wildcard       # stops if the wildcard was already played
 ```
 
@@ -58,4 +58,4 @@ python -m advisor verdict --team-id <team id> --chip wildcard       # stops if t
 python -m pytest -q
 ```
 
-116 tests: hashing, validation, source corrections (withdrawn and broken rows), the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips, the shared advise() service and the recommendation text. Without Postgres or Airflow running, the tests that need them are skipped. CI starts its own Postgres, so there only the gold reconciliation and the Airflow DAG tests are skipped.
+127 tests: hashing, validation, source corrections (withdrawn and broken rows), the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips, the shared advise() service and the recommendation text. Without Postgres or Airflow running, the tests that need them are skipped. CI starts its own Postgres, so there only the gold reconciliation and the Airflow DAG tests are skipped.

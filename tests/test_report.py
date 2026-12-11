@@ -40,3 +40,17 @@ def test_chips_left_are_listed():
     d = Decision("ROLL", "", [], captain="Cap")
     chips = {"wildcard": False, "freehit": True, "bboost": True, "3xc": False}
     assert "Chips left this half: Free Hit, Bench Boost" in text(d, chips=chips, bb="Keep Bench Boost")
+
+
+
+def test_unused_free_transfers_are_saved_with_the_reason():
+    d = Decision("TRANSFER", "", [swap("Rogers", "Gibbs-White", 7.0)], best_rejected=swap("A", "B", 0.9),
+                 captain="Cap")
+    t = text(d, free_transfers=3)
+    assert "using 1 of your 3 free transfers, keep the other 2 (3 next week)" in t
+    assert "A → B, gains only +0.9 (less than 1.5)" in t
+
+
+def test_all_free_transfers_used_says_nothing_about_saving():
+    d = Decision("TRANSFER", "", [swap("A", "B", 9.0)], captain="Cap")
+    assert "Saved:" not in text(d, free_transfers=1)

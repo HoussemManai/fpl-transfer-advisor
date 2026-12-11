@@ -182,11 +182,11 @@ python -m ingestion commit --run-id $RUN_ID
 ```bash
 python -m advisor verdict --team-id <your FPL team id>
 python -m advisor verdict --team-id <your FPL team id> --details             # with the full breakdown
-python -m advisor verdict --team-id <your FPL team id> --free-transfers 2
+python -m advisor verdict --team-id <your FPL team id> --free-transfers 2   # override the worked-out number
 python -m advisor verdict --squad 1,2,...,15 --bank 0.5      # without an FPL account: 15 player ids
 ```
 
-The team ID is the number in the address of your team's points page. The FPL API doesn't say how many free transfers a manager has saved, so that is an option (`--free-transfers`, default 1). A chip you plan to play at the next deadline can be given with `--chip wildcard`, `freehit`, `bboost` or `3xc`.
+The team ID is the number in the address of your team's points page. The FPL API doesn't say how many free transfers a manager has saved, so the advisor works it out from the public transfer history (`entry/{id}/history/`): 1 per gameweek, unused ones saved up to 5, each transfer uses one, Wildcard and Free Hit weeks keep the saved ones as they were (no +1 that week), and a paid hit tells exactly how many were free that week. The output says where the number came from; `--free-transfers` overrides it (a manual squad assumes 1). When fewer moves are worth making than you have free transfers, the recommendation says how many to keep and why the next best move isn't worth it. A chip you plan to play at the next deadline can be given with `--chip wildcard`, `freehit`, `bboost` or `3xc`.
 
 The output starts with a short recommendation: the transfer to make (or to save it), a "why" line with the new player's main sources of points and his next opponents, the captain, the Bench Boost advice and the chips still available. Example:
 
@@ -268,7 +268,8 @@ python scripts/squad_builder_prototype.py fpl-src/data/2026-2027   # needs: pip 
 - The verdict only suggests one-for-one swaps, so it never sells two players to afford one expensive one.
 - Money left in the bank has no value in the verdict, and the best XI is chosen on the three-gameweek total, not week by week.
 - With a wildcard, the squad is improved one swap at a time instead of being rebuilt from scratch.
-- The number of saved free transfers is an input, because the FPL API doesn't provide it.
+- FPL hides a manager's transfers for the coming gameweek until its deadline, so the advice is on the squad and free transfers as they were at the last deadline. Run it before making this week's transfers (or pass the free transfers left with `--free-transfers`, knowing the squad shown is the old one).
+- Free transfers are worked out from the history, not read: a one-off top-up FPL might give during the season (as in 2025/26) isn't in the history, so the number can be too low then. `--free-transfers` corrects it.
 - Airflow runs locally, so it only runs while the laptop and Docker are on. Missed hours are not replayed (`catchup=False`): the next check refreshes once if the data is old.
 - The projection parameters (half-life, horizon, home advantage) are starting values. They will be checked against real points once enough predictions are saved.
 

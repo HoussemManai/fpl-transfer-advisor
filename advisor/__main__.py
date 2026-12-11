@@ -80,7 +80,8 @@ def main() -> int:
     ap.add_argument("--team-id", type=int)
     ap.add_argument("--squad", help="manual: 15 comma-separated player ids")
     ap.add_argument("--bank", type=float, default=0.0, help="manual: money in the bank in £m")
-    ap.add_argument("--free-transfers", type=int, default=1)
+    ap.add_argument("--free-transfers", type=int, default=None,
+                    help="default: worked out from the team's transfer history (1 for a manual squad)")
     ap.add_argument("--chip", default=None, help="chip you plan to play: wildcard, freehit, bboost or 3xc")
     ap.add_argument("--details", action="store_true", help="show the full breakdown")
     a = ap.parse_args()
@@ -93,7 +94,7 @@ def main() -> int:
         ap.error(str(err))
 
     print(f"\nFPL Transfer Advisor · {r.source}")
-    print(f"Bank {m(r.bank_tenths)} · free transfers {r.free_transfers}"
+    print(f"Bank {m(r.bank_tenths)} · free transfers {r.free_transfers} ({r.free_transfers_source})"
           + (f" · chip {CHIP_NAMES[r.chosen_chip]}" if r.chosen_chip else ""))
     print()
     for line in r.timing_messages:

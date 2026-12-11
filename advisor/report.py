@@ -32,6 +32,13 @@ def summary(d: Decision, next_gw: int, free_transfers: int, chip: str | None,
         if free_transfers >= MAX_SAVED_TRANSFERS:
             lines.append(f"  Why now:   you have {MAX_SAVED_TRANSFERS} saved transfers, the most you can keep, "
                          f"so not using one would waste it.")
+        unused = free_transfers - len(free_swaps)
+        if unused > 0 and chip is None:
+            nxt = min(unused + 1, MAX_SAVED_TRANSFERS)
+            why = (f" The next best move, {d.best_rejected.out_name} → {d.best_rejected.in_name}, gains only "
+                   f"+{d.best_rejected.gain:.1f} (less than {MIN_GAIN_FREE})." if d.best_rejected else "")
+            lines.append(f"  Saved:     using {len(free_swaps)} of your {free_transfers} free transfers, keep the other "
+                         f"{unused} ({nxt} next week).{why}")
     elif d.verdict == "ROLL":
         nxt = min(free_transfers + 1, MAX_SAVED_TRANSFERS)
         best = (f" The best option was {d.best_rejected.out_name} → {d.best_rejected.in_name}, "
