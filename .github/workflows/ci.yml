@@ -1,6 +1,6 @@
-# Runs the tests on every push and pull request.
-# Tests that need Postgres (gold reconciliation, the correction load) or Airflow (the DAG) are skipped here;
-# they run locally where the database and Airflow are up.
+# Runs the tests on every push and pull request, with a real Postgres, so the database tests
+# (source corrections: withdrawn rows, broken duplicates, a shrunk file, a full reload) run here too.
+# Only the tests that need the built gold layer or Airflow are skipped; they run locally.
 name: CI
 
 on:
@@ -10,6 +10,25 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fpl
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: fpl
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fpl -d fpl"
+          --health-interval 5s
+          --health-retries 10
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: fpl
+      POSTGRES_PASSWORD: ci_only_password
+      POSTGRES_DB: fpl
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,5 +37,7 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
+      - name: Create the database schemas (as Docker does on first start)
+        run: PGPASSWORD=$POSTGRES_PASSWORD psql -h localhost -U fpl -d fpl -v ON_ERROR_STOP=1 -f sql/init/01_schemas.sql
       - name: Run the tests
-        run: python -m pytest -q
+        run: python -m pytest -q -rs

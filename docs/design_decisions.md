@@ -27,7 +27,13 @@ They stay in `meta.quarantine_records` in Postgres, together with the source fil
 
 If the source later fixes a row (adds the player), the file's content changes, its hash changes, and the next run processes the file again. The corrected row then loads normally. Nothing has to be reconciled by hand. If the source never fixes it, the row stays in quarantine as a record of what was rejected.
 
-The other direction matters too: a row that was valid before and becomes invalid. Say a shot is credited to a player on Monday, and on Tuesday the source removes the player id. Tuesday's version goes to quarantine, and the loader also deletes Monday's version from silver (same natural key, in the same transaction), so the player no longer gets credit for a shot the source took back. `tests/test_corrections.py` loads both versions and checks exactly this. Rows rejected as duplicate keys are the exception: their key belongs to a good row of the same file, which stays.
+Corrections go the other way too, and silver has to follow them. Every silver row remembers the source file it came from (`source_file`). When a file is reloaded, the rows it loaded before that are no longer in it as valid rows are deleted, in the same transaction as the upsert:
+- a shot the source withdrew: the file had 10 shots, now 9, so silver has 9 (and reloading the same file keeps 9)
+- a shot that became invalid: credited to a player on Monday, player removed on Tuesday. Tuesday's version goes to quarantine and Monday's is deleted, so the player loses the credit.
+
+Duplicates are only looked for among rows that passed every other rule. So if a file holds a valid shot and a broken copy with the same key, the valid one is kept and the copy is quarantined, whichever comes first.
+
+Two safety rules. A revised file that lost more than half of its rows stops the run (`ShrunkFile`) instead of deleting, because a truncated download is more likely than the source withdrawing half a gameweek. And rows no current file contains (from a file the source deleted, or loaded before lineage existed) are only removed by a full reload (`--full`), when every file has just been read. `tests/test_corrections.py` covers each case against a real Postgres, also in CI.
 
 ### Do these rows matter for the predictions?
 

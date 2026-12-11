@@ -144,3 +144,16 @@ def test_bench_boost_counts_the_bench_fully_next_week():
     boost = decide(c, SQUAD, SELL, 0, free_transfers=1, chip="bboost")
     assert normal.verdict == "ROLL"                          # 0.15 x 3 points: below the 1.5 threshold
     assert boost.verdict == "TRANSFER" and boost.swaps[0].in_id == 100
+
+
+def test_bench_boost_finds_a_move_outside_the_top_five():
+    # five goalkeepers are better over 3 weeks; a sixth has the big fixture in the Bench Boost week
+    c = make({1: {"projected_points_total": 10.0, "projected_gw_1": 3.0},
+              2: {"projected_points_total": 3.0, "projected_gw_1": 0.0},
+              100: {"projected_points_total": 0.0, "projected_gw_1": 0.0}},
+             extra=[dict(player_id=200 + i, web_name=f"Steady{i}", position="Goalkeeper", team=f"G{i}", price=5.0,
+                         status="a", news=None, projected_points_total=12.0, projected_gw_1=0.5) for i in range(5)]
+             + [dict(player_id=210, web_name="OneBigWeek", position="Goalkeeper", team="G9", price=4.5,
+                     status="a", news=None, projected_points_total=8.0, projected_gw_1=7.0)])
+    boost = decide(c, SQUAD, SELL, 0, free_transfers=1, chip="bboost")
+    assert boost.swaps[0].in_id == 210                        # 6th by 3-week points, best for the boost week

@@ -38,7 +38,7 @@ def run(full: bool = False) -> int:
         log.info("run %s started", run_id)
         try:
             commit, changed, _ = st.do_extract(conn, run_id, full)
-            st.do_load(conn, run_id, commit, changed)
+            st.do_load(conn, run_id, commit, changed, full)
         except Exception:
             return 1
         if not st.do_transform(conn, run_id, commit):
@@ -75,11 +75,11 @@ def stage(name: str, run_id: str, full: bool) -> int:
         try:
             if name == "extract":
                 commit, changed, checked = st.do_extract(conn, run_id, full)
-                st.save_state(run_id, commit, changed, checked)
+                st.save_state(run_id, commit, changed, checked, full)
                 return 0
             commit, changed, _ = st.read_state(run_id)
             if name == "load":
-                st.do_load(conn, run_id, commit, changed)
+                st.do_load(conn, run_id, commit, changed, st.read_full(run_id))
                 return 0
             if name == "transform":
                 return 0 if st.do_transform(conn, run_id, commit) else 1

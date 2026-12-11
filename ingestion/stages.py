@@ -26,17 +26,23 @@ def state_path(run_id) -> Path:
     return settings.data_dir / "runs" / f"{run_id}.json"
 
 
-def save_state(run_id, commit: str, changed: list, checked: int) -> None:
+def save_state(run_id, commit: str, changed: list, checked: int, full: bool = False) -> None:
     path = state_path(run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"commit": commit, "checked": checked, "changed": [asdict(c) for c in changed]}))
+    tmp.write_text(json.dumps({"commit": commit, "checked": checked, "full": full,
+                               "changed": [asdict(c) for c in changed]}))
     tmp.replace(path)
 
 
 def read_state(run_id) -> tuple[str, list, int]:
     data = json.loads(state_path(run_id).read_text())
     return data["commit"], [ex.ChangedFile(**c) for c in data["changed"]], data["checked"]
+
+
+def read_full(run_id) -> bool:
+    """Was this run started as a full reload? (Then load also removes rows no current file contains.)"""
+    return bool(json.loads(state_path(run_id).read_text()).get("full", False))
 
 
 def do_extract(conn, run_id, full: bool = False) -> tuple[str, list, int]:
@@ -61,13 +67,13 @@ def do_extract(conn, run_id, full: bool = False) -> tuple[str, list, int]:
     return commit, changed, checked
 
 
-def do_load(conn, run_id, commit: str, changed: list):
+def do_load(conn, run_id, commit: str, changed: list, full: bool = False):
     """Validate the changed files and upsert them into silver. Returns None when there is nothing to load."""
     if not changed:
         return None
     log_stage_start(conn, run_id, "load", commit)
     try:
-        res = ld.load(conn, run_id, ex.raw_commit_dir(commit), [c.path for c in changed], commit)
+        res = ld.load(conn, run_id, ex.raw_commit_dir(commit), [c.path for c in changed], commit, full=full)
     except Exception as err:
         conn.rollback()
         log_stage_end(conn, run_id, "load", "failed", source_commit=commit, error=str(err))
@@ -76,8 +82,8 @@ def do_load(conn, run_id, commit: str, changed: list):
     log_stage_end(conn, run_id, "load", "success", source_commit=commit, files_changed=res.files_loaded,
                   rows_read=res.rows_read, rows_valid=res.rows_valid,
                   rows_quarantined=res.rows_quarantined, rows_written=res.rows_valid)
-    log.info("load: %s files, %s rows read, %s loaded, %s quarantined",
-             res.files_loaded, res.rows_read, res.rows_valid, res.rows_quarantined)
+    log.info("load: %s files, %s rows read, %s loaded, %s quarantined, %s withdrawn rows removed",
+             res.files_loaded, res.rows_read, res.rows_valid, res.rows_quarantined, res.rows_removed)
     return res
 
 

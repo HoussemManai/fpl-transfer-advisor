@@ -1,11 +1,15 @@
 """
-A correction at the source: a shot credited to a player on Monday, then the source removes the player on Tuesday.
+Source corrections: silver must always match the latest version of each source file.
 
-Tuesday's version fails validation ("shot without player") and goes to quarantine. The old, valid Monday
-version must not stay in silver, or the player would keep the credit for a shot the source took back.
+Cases:
+- a shot credited to a player on Monday, the source removes the player on Tuesday -> the player loses the credit
+- a file goes from 10 shots to 9 -> silver has 9, and reloading the same file keeps 9
+- a valid shot and a broken copy with the same key -> the valid one is kept, whichever comes first
+- a file that suddenly loses most of its rows -> the run stops instead of deleting (a broken download?)
+- a full reload removes rows that no current file contains
 
-The first test needs no database. The second loads both versions into Postgres inside a transaction that
-is rolled back at the end, so the real data is untouched; it is skipped without a database.
+The first tests need no database. The others load into Postgres inside a transaction that is rolled back
+at the end, so the real data is untouched. They are skipped without a database (CI starts one).
 """
 import uuid
 
@@ -20,56 +24,108 @@ PATH = "GW99/shots.csv"            # a made-up gameweek, never in the real data
 PLAYER = 999999
 
 
-def shots_csv(player_of_shot_1: str) -> pd.DataFrame:
-    """Ten shots of one match; shot 1 is the one the source corrects."""
-    rows = [dict(match_id=MATCH, shot_index=str(i), player_id=str(PLAYER), minute=str(i * 5),
-                 situation="OpenPlay", outcome="Saved", xg="0.1") for i in range(1, 11)]
-    rows[0]["player_id"] = player_of_shot_1
-    return pd.DataFrame(rows)
+def shots(n: int = 10, no_player: tuple = ()) -> pd.DataFrame:
+    """n shots of one match, all by PLAYER except the shot indexes in no_player."""
+    return pd.DataFrame([dict(match_id=MATCH, shot_index=str(i), player_id="" if i in no_player else str(PLAYER),
+                              minute=str(i * 5), situation="OpenPlay", outcome="Saved", xg="0.1")
+                         for i in range(1, n + 1)])
 
 
-def test_stale_keys_point_at_the_corrected_shot():
-    good, bad = validate(shots_csv(""), SPECS["shots"], Refs(), 99)
-    assert bad._failed_rule.tolist() == ["shot without player"]
-    assert ld.stale_keys(bad, SPECS["shots"], 99) == [(MATCH, 1)]
+def with_broken_copy(valid_first: bool) -> pd.DataFrame:
+    """Ten valid shots plus a copy of shot 1 without its player, before or after the valid one."""
+    good, broken = shots(), shots().head(1).assign(player_id="")
+    parts = [good.head(1), broken] if valid_first else [broken, good.head(1)]
+    return pd.concat(parts + [good.iloc[1:]], ignore_index=True)
 
 
-def test_duplicate_rows_do_not_delete_the_good_row():
-    raw = pd.concat([shots_csv(str(PLAYER)), shots_csv(str(PLAYER)).head(1)], ignore_index=True)
+# --- without a database -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("valid_first", [True, False])
+def test_valid_row_wins_over_a_broken_copy_in_any_order(valid_first):
+    good, bad = validate(with_broken_copy(valid_first), SPECS["shots"], Refs(), 99)
+    assert len(good) == 10 and len(bad) == 1
+    assert bad._failed_rule.tolist() == ["shot without player"]          # the broken copy, never the valid row
+    assert good[good.shot_index == 1].player_id.tolist() == [PLAYER]
+
+
+def test_two_valid_copies_keep_the_first():
+    raw = pd.concat([shots(), shots().head(1).assign(minute="99")], ignore_index=True)
     good, bad = validate(raw, SPECS["shots"], Refs(), 99)
     assert bad._failed_rule.tolist() == ["duplicate key"]
-    assert ld.stale_keys(bad, SPECS["shots"], 99) == []
+    assert good[good.shot_index == 1].minute.tolist() == [5]
 
+
+# --- with Postgres ------------------------------------------------------------------------------
 
 @pytest.fixture
-def conn():
+def db(monkeypatch, tmp_path):
     try:
         from ingestion.db import connect
-        c = connect()
-        c.execute("SELECT 1 FROM silver.shots LIMIT 1")
+        conn = connect()
+        ld.ensure_schema(conn)                 # adds the lineage column if this database predates it
     except Exception as err:
         pytest.skip(f"database not available: {err}")
-    yield c
-    c.rollback()                   # nothing from this test is kept
-    c.close()
+    monkeypatch.setattr(ld, "ensure_schema", lambda c: None)   # it commits; the test must stay rolled back
+    (tmp_path / "GW99").mkdir()
+
+    def load_version(df: pd.DataFrame, commit: str, full: bool = False):
+        df.to_csv(tmp_path / PATH, index=False)
+        return ld.load(conn, uuid.uuid4(), tmp_path, [PATH], commit, full=full)
+
+    def count(where: str = "", params: tuple = ()):
+        return conn.execute(f"SELECT count(*) FROM silver.shots WHERE match_id = %s {where}",
+                            (MATCH, *params)).fetchone()[0]
+
+    yield conn, load_version, count
+    conn.rollback()                            # nothing from these tests is kept
+    conn.close()
 
 
-def test_withdrawn_player_loses_the_credit(conn, tmp_path, monkeypatch):
-    monkeypatch.setattr(ld, "ensure_schema", lambda c: None)   # it commits; the schema exists already
-    raw_dir = tmp_path / "raw"
-    (raw_dir / "GW99").mkdir(parents=True)
-    credited = lambda: conn.execute("SELECT count(*) FROM silver.shots WHERE match_id = %s AND player_id = %s",
-                                    (MATCH, PLAYER)).fetchone()[0]
-
-    shots_csv(str(PLAYER)).to_csv(raw_dir / PATH, index=False)            # Monday: all 10 shots credited
-    ld.load(conn, uuid.uuid4(), raw_dir, [PATH], "monday")
-    assert credited() == 10
-
-    shots_csv("").to_csv(raw_dir / PATH, index=False)                     # Tuesday: shot 1 has no player
-    res = ld.load(conn, uuid.uuid4(), raw_dir, [PATH], "tuesday")
+def test_withdrawn_player_loses_the_credit(db):
+    conn, load_version, count = db
+    load_version(shots(), "monday")
+    assert count("AND player_id = %s", (PLAYER,)) == 10
+    res = load_version(shots(no_player=(1,)), "tuesday")                 # shot 1 lost its player
     assert res.rows_quarantined == 1
-    assert credited() == 9                                                # the player lost that shot
-    assert conn.execute("SELECT count(*) FROM silver.shots WHERE match_id = %s AND shot_index = 1",
-                        (MATCH,)).fetchone()[0] == 0
-    assert conn.execute("SELECT count(*) FROM meta.quarantine_records WHERE source_file = %s AND commit_sha = 'tuesday'",
-                        (PATH,)).fetchone()[0] == 1
+    assert count("AND player_id = %s", (PLAYER,)) == 9
+    assert count("AND shot_index = 1") == 0
+    assert conn.execute("SELECT count(*) FROM meta.quarantine_records WHERE source_file = %s "
+                        "AND commit_sha = 'tuesday'", (PATH,)).fetchone()[0] == 1
+
+
+def test_withdrawn_shot_is_removed_and_a_rerun_changes_nothing(db):
+    conn, load_version, count = db
+    load_version(shots(10), "monday")
+    assert count() == 10
+    res = load_version(shots(9), "tuesday")                              # the source removed shot 10
+    assert res.rows_removed == 1 and count() == 9
+    res = load_version(shots(9), "tuesday")                              # same file again: idempotent
+    assert res.rows_removed == 0 and count() == 9
+
+
+@pytest.mark.parametrize("valid_first", [True, False])
+def test_broken_copy_never_removes_the_valid_shot(db, valid_first):
+    conn, load_version, count = db
+    load_version(shots(), "monday")
+    load_version(with_broken_copy(valid_first), "tuesday")
+    assert count() == 10
+    assert count("AND shot_index = 1 AND player_id = %s", (PLAYER,)) == 1
+
+
+def test_a_file_that_lost_most_rows_stops_the_run(db):
+    conn, load_version, count = db
+    load_version(shots(30), "monday")
+    with pytest.raises(ld.ShrunkFile):
+        load_version(shots(5), "tuesday")                                # 5 of 30 left: a broken download?
+    assert count() == 30
+
+
+def test_full_reload_removes_rows_no_file_contains(db):
+    conn, load_version, count = db
+    load_version(shots(10), "monday")
+    conn.execute("INSERT INTO silver.shots (match_id, shot_index, player_id, source_file) "
+                 "VALUES (%s, 500, %s, NULL)", (MATCH, PLAYER))          # a row loaded before lineage existed
+    load_version(shots(10), "monday")                                    # normal run: not touched
+    assert count() == 11
+    load_version(shots(10), "monday", full=True)                         # full reload: every file was read
+    assert count() == 10                                                 # (rolled back with the rest of the test)

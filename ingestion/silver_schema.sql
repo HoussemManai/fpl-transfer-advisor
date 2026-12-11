@@ -74,3 +74,15 @@ CREATE TABLE IF NOT EXISTS silver.shots (
 ALTER TABLE meta.quarantine_records ADD COLUMN IF NOT EXISTS row_hash TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_quarantine_row
     ON meta.quarantine_records (source_file, failed_rule, row_hash);
+
+-- Lineage per row: the source file it came from. When a file is reloaded, its rows that are no longer in it
+-- (withdrawn or now invalid) are deleted, so silver always matches the latest version of each file.
+DO $$
+DECLARE t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['players', 'teams', 'gameweeks', 'team_history', 'player_gameweek',
+                             'fixtures', 'player_match', 'shots'] LOOP
+        EXECUTE format('ALTER TABLE silver.%I ADD COLUMN IF NOT EXISTS source_file TEXT', t);
+        EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON silver.%I (source_file)', t || '_source_file', t);
+    END LOOP;
+END $$;

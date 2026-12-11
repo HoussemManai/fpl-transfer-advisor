@@ -25,7 +25,7 @@ Chips change what a squad is worth (the swap search itself stays the same):
 - Free Hit: the squad is only kept for one gameweek, so only the next gameweek counts (projected_gw_1).
   A player with great fixtures next month is no use for a one-week team.
 - Bench Boost: in the next gameweek all 15 players score, so the bench counts fully for that week;
-  the two weeks after are valued as usual.
+  the two weeks after are valued as usual. Every affordable candidate is tried, not only the top 5.
 """
 from dataclasses import dataclass, field
 
@@ -39,6 +39,7 @@ MAX_SAVED_TRANSFERS = 5
 MAX_HITS = 1                 # suggest at most one extra transfer beyond the free ones
 BENCH_WEIGHT = 0.15          # a bench player's points count 15%: he only plays if a starter misses out
 REPLACEMENTS_TRIED = 5       # per outgoing player, the 5 best affordable players are valued in the squad
+                             # (Bench Boost: every affordable player, see decide)
 UNLIMITED_CHIPS = {"wildcard", "freehit"}
 SQUAD_SHAPE = {"Goalkeeper": 2, "Defender": 5, "Midfielder": 5, "Forward": 3}
 XI_MINIMUM = {"Defender": 3, "Midfielder": 2, "Forward": 1}
@@ -112,8 +113,9 @@ def squad_value(c: pd.DataFrame, squad: list) -> float:
     return c.loc[squad, "full_pts"].sum() + pts[xi].sum() + BENCH_WEIGHT * pts.drop(xi).sum()
 
 
-def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int) -> list:
-    """For every squad player, the best affordable replacement (same position, max 3 per club)."""
+def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int, tried: int | None = REPLACEMENTS_TRIED) -> list:
+    """For every squad player, the best affordable replacement (same position, max 3 per club).
+    tried: how many of the best candidates (by points) are valued in the squad; None = all of them."""
     team_counts = c.loc[squad, "team"].value_counts()
     base = squad_value(c, squad)
     xi = set(best_xi(c.loc[squad, "projected_points_total"], c.loc[squad, "position"]))
@@ -126,7 +128,8 @@ def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int) -> l
         counts_after = pool.team.map(team_counts).fillna(0) - (pool.team == out.team).astype(int)
         pool = pool[counts_after < 3]
         best = None
-        for rid in (pool.value_pts + pool.full_pts).nlargest(REPLACEMENTS_TRIED).index:
+        ranked = (pool.value_pts + pool.full_pts).sort_values(ascending=False).index
+        for rid in (ranked if tried is None else ranked[:tried]):
             gain = squad_value(c, [rid if p == out_id else p for p in squad]) - base
             if best is None or gain > best[1]:
                 best = (rid, gain)
@@ -165,11 +168,14 @@ def decide(candidates: pd.DataFrame, squad_ids: list, selling_tenths: dict, bank
     squad, selling, bank = list(squad_ids), dict(selling_tenths), bank_tenths
     unlimited = (chip or "").lower() in UNLIMITED_CHIPS
     limit = 15 if unlimited else free_transfers + MAX_HITS
+    # Bench Boost: a cheap player with one big fixture can be the best move without being in the top 5 over
+    # 3 weeks, so every affordable candidate is valued by what it adds to the squad (a few seconds)
+    tried = None if (chip or "").lower() == "bboost" else REPLACEMENTS_TRIED
     swaps, rejected, per_position = [], None, {}
     xi_before = best_xi(c.loc[squad, "projected_points_total"], c.loc[squad, "position"])
 
     while len(swaps) < limit:
-        options = _all_best_swaps(c, squad, selling, bank)
+        options = _all_best_swaps(c, squad, selling, bank, tried)
         if not swaps:   # the first search also explains the choice: best move in each position
             for s in sorted(options, key=lambda s: s.gain):
                 per_position[s.in_position] = s

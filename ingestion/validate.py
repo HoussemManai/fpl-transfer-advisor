@@ -169,10 +169,15 @@ def validate(raw: pd.DataFrame, spec: TableSpec, refs: Refs, gw: int | None = No
     failed = pd.Series("", index=df.index)
     checks = [(f"{c} is not a number", lambda d, r, c=c: _bad_number(d, c)) for c in spec.ints + spec.nums]
     checks += spec.rules
-    checks += [("duplicate key", lambda d, r: d.duplicated(spec.key, keep="first"))]
     for name, rule in checks:
         bad = rule(df, refs).fillna(True) & (failed == "")
         failed[bad] = name
+    # duplicates are looked for only among the rows that passed every rule, so a broken copy of a row
+    # never pushes the valid one out, whichever comes first in the file
+    passed = (failed == "").to_numpy()
+    dup = passed.copy()
+    dup[passed] = df[passed].duplicated(spec.key, keep="first").to_numpy()
+    failed[dup] = "duplicate key"
 
     df = df.drop(columns=[c for c in df.columns if c.startswith("_raw_")])
     bad_rows = raw.loc[failed != ""].assign(_failed_rule=failed[failed != ""])

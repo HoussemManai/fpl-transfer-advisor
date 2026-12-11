@@ -6,9 +6,11 @@ Load stage: raw files of this run -> validation -> clean (silver) tables.
   or nothing at all if something fails.
 - Upserts (INSERT ... ON CONFLICT DO UPDATE) on the natural key make reruns safe: loading the same
   file twice gives the same result, and a rewritten old gameweek simply overwrites the old values.
-- Corrections: a row that was valid before and is now invalid (e.g. the source removed the player of a shot)
-  is quarantined AND its old version is deleted from silver, so silver never keeps a value the source
-  has withdrawn. The quarantine keeps the new version for investigation.
+- Corrections: every silver row remembers its source file. When a file is reloaded, its rows that are no
+  longer in it as valid rows are deleted: a shot the source withdrew, or one that is now invalid (e.g. its
+  player was removed; the new version goes to quarantine). So silver always matches the latest version of
+  each file. A file that suddenly lost more than half its rows stops the run instead (ShrunkFile).
+- A full reload (--full) reads every file, so it also removes rows no current file contains.
 """
 import hashlib
 import json
@@ -32,6 +34,7 @@ class LoadResult:
     rows_valid: int = 0
     rows_quarantined: int = 0
     files_loaded: int = 0
+    rows_removed: int = 0         # rows deleted from silver because the source withdrew them
 
 
 def ensure_schema(conn) -> None:
@@ -51,8 +54,8 @@ def _to_db_values(df: pd.DataFrame) -> list[tuple]:
     return [tuple(None if pd.isna(v) else v for v in row) for row in df.astype(object).itertuples(index=False)]
 
 
-def upsert(conn, table: str, df: pd.DataFrame, key: list, commit_sha: str) -> None:
-    df = df.assign(source_commit=commit_sha)
+def upsert(conn, table: str, df: pd.DataFrame, key: list, commit_sha: str, source_file: str | None = None) -> None:
+    df = df.assign(source_commit=commit_sha, source_file=source_file)
     cols = list(df.columns)
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c not in key) + ", loaded_at = now()"
     sql = (f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) "
@@ -61,29 +64,47 @@ def upsert(conn, table: str, df: pd.DataFrame, key: list, commit_sha: str) -> No
         cur.executemany(sql, _to_db_values(df))
 
 
-def stale_keys(bad: pd.DataFrame, spec, gw: int | None) -> list[tuple]:
-    """Natural keys of the quarantined rows, so their older (valid) versions can be removed from silver.
-    Duplicate-key rows are left out: their key belongs to a good row of the same file."""
-    rows = bad[bad._failed_rule != "duplicate key"].rename(columns=spec.columns)
-    if spec.gw_from_path:
-        rows = rows.assign(gw=gw)
-    if rows.empty or not all(k in rows for k in spec.key):
-        return []
-    keys = rows[spec.key].copy()
-    for k in spec.key:
-        keys[k] = (pd.to_numeric(keys[k], errors="coerce").astype("Int64") if k in spec.ints or k == "gw"
-                   else keys[k].astype("string").str.strip())
-    keys = keys.dropna().drop_duplicates()
-    return [tuple(v.item() if hasattr(v, "item") else v for v in row) for row in keys.itertuples(index=False)]
+class ShrunkFile(Exception):
+    """A revised file lost most of its rows: more likely a broken download than real corrections."""
 
 
-def delete_keys(conn, table: str, key: list, values: list[tuple]) -> int:
-    if not values:
-        return 0
-    where = " AND ".join(f"{k} = %s" for k in key)
-    with conn.cursor() as cur:
-        cur.executemany(f"DELETE FROM {table} WHERE {where}", values)
-        return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+MIN_KEEP_SHARE = 0.5     # a revised file must keep at least half of its previous rows, or the run stops
+
+
+def _key_tuples(df: pd.DataFrame, key: list) -> set:
+    """Natural keys as plain Python values (int or str), comparable with what Postgres returns."""
+    cols = [df[k].map(int) if pd.api.types.is_numeric_dtype(df[k]) else df[k].map(str) for k in key]
+    return set(zip(*cols)) if len(df) else set()
+
+
+def sync_file(conn, table: str, key: list, path: str, good: pd.DataFrame, rows_in_file: int) -> int:
+    """Make silver match the latest version of one file: delete the rows this file loaded before
+    that are no longer in it as valid rows (withdrawn by the source, or now quarantined).
+    Returns the number of rows deleted. Runs inside the file's transaction."""
+    existing = {tuple(r) for r in conn.execute(
+        f"SELECT {', '.join(key)} FROM {table} WHERE source_file = %s", (path,)).fetchall()}
+    if len(existing) >= 20 and rows_in_file < MIN_KEEP_SHARE * len(existing):
+        raise ShrunkFile(f"{path}: {rows_in_file} rows now, {len(existing)} before; "
+                         f"stopping instead of deleting (a broken download?)")
+    gone = existing - _key_tuples(good, key)
+    if gone:
+        where = " AND ".join(f"{k} = %s" for k in key)
+        with conn.cursor() as cur:
+            cur.executemany(f"DELETE FROM {table} WHERE source_file = %s AND {where}",
+                            [(path, *k) for k in gone])
+    return len(gone)
+
+
+def prune_unseen(conn, tables_and_paths: dict) -> int:
+    """Full reload only: every file was just read, so a row no file claims (loaded before lineage existed,
+    or from a file the source deleted) is no longer in the source. Deleted."""
+    removed = 0
+    for table, paths in tables_and_paths.items():
+        with conn.transaction():
+            cur = conn.execute(f"DELETE FROM {table} WHERE source_file IS NULL OR NOT (source_file = ANY(%s))",
+                               (list(paths),))
+            removed += cur.rowcount or 0
+    return removed
 
 
 def quarantine(conn, run_id, source_file: str, commit_sha: str, bad: pd.DataFrame) -> None:
@@ -100,13 +121,16 @@ def quarantine(conn, run_id, source_file: str, commit_sha: str, bad: pd.DataFram
                         "ON CONFLICT (source_file, failed_rule, row_hash) DO NOTHING", rows)
 
 
-def load(conn, run_id, raw_commit_dir: Path, changed_paths: list[str], commit_sha: str) -> LoadResult:
+def load(conn, run_id, raw_commit_dir: Path, changed_paths: list[str], commit_sha: str,
+         full: bool = False) -> LoadResult:
     ensure_schema(conn)
     result = LoadResult()
     ordered = sorted((p for p in changed_paths if kind_of(p)),
                      key=lambda p: (LOAD_ORDER.index(kind_of(p)), gw_of(p) or 0))
+    seen: dict = {}                                              # table -> files read (for a full reload)
     for path in ordered:
         spec = SPECS[kind_of(path)]
+        seen.setdefault(spec.table, set()).add(path)
         raw = pd.read_csv(raw_commit_dir / path, dtype=str)    # read as text; validate decides the types
         if raw.empty:                                            # future gameweek: header only
             continue
@@ -114,10 +138,13 @@ def load(conn, run_id, raw_commit_dir: Path, changed_paths: list[str], commit_sh
         for c in spec.ints:
             good[c] = good[c].astype("Int64")
         with conn.transaction():
-            upsert(conn, spec.table, good, spec.key, commit_sha)
+            removed = sync_file(conn, spec.table, spec.key, path, good, len(raw))
+            upsert(conn, spec.table, good, spec.key, commit_sha, source_file=path)
             if len(bad):
                 quarantine(conn, run_id, path, commit_sha, bad)
-                delete_keys(conn, spec.table, spec.key, stale_keys(bad, spec, gw_of(path)))
+        result.rows_removed += removed
+        if removed:
+            log.info("%s: %s rows withdrawn by the source, removed from %s", path, removed, spec.table)
         result.rows_read += len(raw)
         result.rows_valid += len(good)
         result.rows_quarantined += len(bad)
@@ -125,4 +152,6 @@ def load(conn, run_id, raw_commit_dir: Path, changed_paths: list[str], commit_sh
         if len(bad):
             log.info("%s: %s rows loaded, %s quarantined (%s)", path, len(good), len(bad),
                      ", ".join(f"{k}: {v}" for k, v in bad._failed_rule.value_counts().items()))
+    if full:
+        result.rows_removed += prune_unseen(conn, seen)
     return result
