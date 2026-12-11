@@ -69,7 +69,14 @@ RECOMMENDATION FOR THE GW15 DEADLINE
 - **Data quality**: rows that break a rule go to a quarantine table with the reason; a file that is mostly broken stops the run before anything is saved.
 - **Accuracy**: every projection is saved before the deadline and later compared with the real points and FPL's own forecast (`gold.mart_prediction_accuracy_gw`).
 
-The details are in [docs/how_it_works.md](docs/how_it_works.md), the reasons for the main choices in [docs/design_decisions.md](docs/design_decisions.md), and a 10-minute walkthrough in [docs/demo.md](docs/demo.md). The Week 1 [plan](docs/capstone_week1_fpl.md) and [user research](docs/user_research.md) explain where the project started.
+The details are in [docs/how_it_works.md](docs/how_it_works.md), the reasons for the main choices in [docs/design_decisions.md](docs/design_decisions.md), and a 10-minute walkthrough in [docs/demo.md](docs/demo.md).
+
+## Project timeline
+
+- **Week 1:** the [plan](docs/capstone_week1_fpl.md), a [survey of 8 FPL managers](docs/user_research.md) and feasibility scripts.
+- **Week 2:** the pipeline end to end, from the source files to a verdict for a real team ([status at the end of Week 2](docs/week2_status.md)).
+- **Week 3:** Airflow, CI, recovery and correction tests, all four chips, free transfers from the history, the accuracy check (described in [how_it_works.md](docs/how_it_works.md) and [design_decisions.md](docs/design_decisions.md)).
+- **Week 4:** the Streamlit dashboard and the final presentation on 18 December (in progress).
 
 ## Tech stack
 
