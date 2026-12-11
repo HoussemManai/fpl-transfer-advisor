@@ -23,7 +23,7 @@ from pathlib import Path
 import pandas as pd
 from psycopg.types.json import Jsonb
 
-from .validate import SPECS, Refs, gw_of, kind_of, validate
+from .validate import SPECS, Refs, SchemaError, TooManyBadRows, gw_of, kind_of, validate
 
 log = logging.getLogger(__name__)
 
@@ -142,7 +142,10 @@ def load(conn, run_id, raw_commit_dir: Path, changed_paths: list[str], commit_sh
                 raise ShrunkFile(f"{path}: the file is now empty, {before} rows before; "
                                  f"stopping instead of deleting (a broken download?)")
             continue
-        good, bad = validate(raw, spec, current_refs(conn), gw_of(path))
+        try:
+            good, bad = validate(raw, spec, current_refs(conn), gw_of(path))
+        except (SchemaError, TooManyBadRows) as err:       # say which file: the run log keeps this message
+            raise type(err)(f"{path}: {err}") from err
         for c in spec.ints:
             good[c] = good[c].astype("Int64")
         with conn.transaction():

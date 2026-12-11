@@ -91,3 +91,22 @@ def test_file_kinds_and_gameweek_from_path():
     assert kind_of("By Tournament/Premier League/GW3/shots.csv") == "shots"
     assert kind_of("By Gameweek/GW11/momentum.csv") is None
     assert gw_of("By Gameweek/GW11/player_gameweek_stats.csv") == 11
+
+
+# --- a file rejected as a whole: the error names the file, nothing goes to quarantine -------------------
+
+def test_too_many_bad_rows_names_the_file_and_quarantines_nothing(tmp_path, monkeypatch):
+    import pandas as pd
+    from ingestion import load as ld
+
+    path = "By Tournament/Premier League/GW9/shots.csv"
+    (tmp_path / path).parent.mkdir(parents=True)
+    pd.DataFrame([dict(match_id="m", shot_index=str(i), player_id="" if i % 2 else "7", minute="1",
+                       situation="s", outcome="o", xg="0.1") for i in range(20)]).to_csv(tmp_path / path, index=False)
+    monkeypatch.setattr(ld, "ensure_schema", lambda conn: None)
+    monkeypatch.setattr(ld, "current_refs", lambda conn: Refs())
+    quarantined = []
+    monkeypatch.setattr(ld, "quarantine", lambda *a, **k: quarantined.append(a))
+    with pytest.raises(TooManyBadRows, match="GW9/shots.csv: silver.shots: 10 of 20 rows failed"):
+        ld.load(conn=None, run_id="r", raw_commit_dir=tmp_path, changed_paths=[path], commit_sha="c")
+    assert quarantined == []                                 # the run stops before the quarantine step

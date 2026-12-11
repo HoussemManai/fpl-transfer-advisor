@@ -15,7 +15,7 @@ What to check, what to do when something fails, and which operations are safe. C
 
 1. **Airflow:** the red task shows which stage failed. Open it, then **Logs**: the last lines say what went wrong.
 2. **`python -m ingestion status`:** the "why it failed" section prints the stored error message, and the table shows how far the run got.
-3. **`python -m ingestion quarantine`:** if the failure is about bad data, this shows which rule, which file and example rows as they were in the source. Filter with `--rule`, `--file GW14` or `--examples 20`.
+3. **`python -m ingestion quarantine`:** shows the rows that were rejected one by one while the rest of their file loaded (which rule, which file, example rows as they were in the source; filter with `--rule`, `--file GW14` or `--examples 20`). A file rejected as a whole (`SchemaError`, `TooManyBadRows`) isn't there: look at the file in `data/raw/season=2026-2027/commit=<sha>/`.
 
 A failed run never moves the watermark, so the next run (hourly in Airflow, or by hand) processes the same files again.
 
@@ -24,8 +24,8 @@ A failed run never moves the watermark, so the next run (hourly in Airflow, or b
 | Symptom | Cause | What to do |
 |---|---|---|
 | "Postgres isn't reachable" (exit code 2) | Docker or the database container isn't running | `docker compose up -d`, wait for `healthy` in `docker compose ps`, rerun |
-| `SchemaError` in load | a source file lost or renamed a column | nothing is written. Check the file in `data/raw/.../commit=<sha>/`; if the source changed for good, update the column list in `ingestion/validate.py` |
-| `TooManyBadRows` in load | more than 5% of a file's rows broke a rule (20% for shots) | nothing from that file is written. Look at `python -m ingestion quarantine --file <name>`; usually a broken upload at the source that fixes itself in a later commit |
+| `SchemaError` in load | a source file lost or renamed a column | nothing is written. `python -m ingestion status` names the file and the missing columns; check it in `data/raw/season=2026-2027/commit=<sha>/`. If the source changed for good, update the column list in `ingestion/validate.py` |
+| `TooManyBadRows` in load | more than 5% of a file's rows broke a rule (20% for shots) | nothing from that file is written, and its rows are **not** in quarantine (the run stops before that step). `python -m ingestion status` shows the file, how many rows failed and the first rule; the file itself is in `data/raw/season=2026-2027/commit=<sha>/`. Usually a broken upload at the source that a later commit fixes |
 | `ShrunkFile` in load | a revised file lost more than half its rows, or became empty | the last good data stays in silver. Wait for the source to publish a complete file; the run goes green by itself then |
 | dbt test failure in transform | gold data broke a rule (e.g. availability outside 0 to 1) | the watermark isn't saved. `set -a; source .env; set +a; dbt build --project-dir dbt --profiles-dir dbt` shows which test and model; fix, then rerun |
 | FPL API down or 503 | FPL is slow or under maintenance, often near deadlines | the advisor retries 3 times. The scheduler falls back to the deadlines in `silver.gameweeks`. Try again a few minutes later |
