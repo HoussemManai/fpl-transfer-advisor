@@ -89,3 +89,9 @@ def test_sample_squad_needs_no_team_id(app):
     assert not at.exception and not at.error
     assert at.success or at.info                                       # a verdict is shown
     assert any(c.value.startswith("sample squad") for c in at.caption)
+
+
+def test_the_squad_table_renders_with_number_formats(app):
+    at = ask(app)
+    assert not at.exception
+    assert any(e.label.startswith("Your squad") for e in at.expander)

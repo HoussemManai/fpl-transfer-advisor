@@ -72,7 +72,7 @@ def advisor_page():
         team_id = c1.text_input("Team ID", placeholder="1234567")
         chip_label = c2.selectbox("Chip you plan to play this week", list(CHIP_CHOICES))
         ft_label = c3.selectbox("Free transfers", ["Work it out from my history", "0", "1", "2", "3", "4", "5"])
-        b1, b2 = st.columns([1, 5])
+        b1, b2 = st.columns([1.4, 5], gap="small")
         submitted = b1.form_submit_button("Get advice", type="primary")
         sample = b2.form_submit_button("Try a sample squad",
                                        help="No team ID needed: a squad built from the current projections. "
@@ -209,14 +209,18 @@ def show_advice(r):
     with st.expander("Your squad, the best move in each position, and the bench projection"):
         sq = by_id.loc[r.ids].assign(sell=[money(r.selling[p]) for p in r.ids],
                                      in_xi=[p in d.xi_before for p in r.ids])
-        sq = (sq.assign(pos=sq.position.map(POS_SHORT), order=sq.position.map(POS_ORDER))
+        sq = (sq.assign(pos=sq.position.map(POS_SHORT), order=sq.position.map(POS_ORDER), news=sq.news.fillna(""))
               .sort_values(["order", "projected_points_total"], ascending=[True, False]))
         st.dataframe(sq[["pos", "web_name", "team", "price", "sell", "projected_points_total", "projected_gw_1",
                          "projected_gw_2", "projected_gw_3", "points_last_3", "in_xi", "status", "news"]]
                      .rename(columns={"web_name": "player", "projected_points_total": "next 3 GWs",
                                       "projected_gw_1": f"GW{r.gws[0]}", "projected_gw_2": f"GW{r.gws[1]}",
                                       "projected_gw_3": f"GW{r.gws[2]}", "points_last_3": "last 3 GWs"}),
-                     hide_index=True, width="stretch")
+                     hide_index=True, width="stretch",
+                     column_config={"price": st.column_config.NumberColumn("price", format="£%.1fm"),
+                                    "next 3 GWs": st.column_config.NumberColumn(format="%.1f"),
+                                    **{f"GW{gw}": st.column_config.NumberColumn(format="%.1f") for gw in r.gws},
+                                    "last 3 GWs": st.column_config.NumberColumn(format="%d")})
         best = [(POS_SHORT[pos], f"{s.out_name} → {s.in_name}", round(s.gain, 1))
                 for pos, s in d.best_per_position.items() if s]
         st.dataframe(pd.DataFrame(best, columns=["position", "best move", "gain"]), hide_index=True)
@@ -236,7 +240,11 @@ def pipeline_snapshot():
 
 
 def pipeline_page():
-    st.title("Pipeline health")
+    head, button = st.columns([6, 1], vertical_alignment="bottom")
+    head.title("Pipeline health")
+    if button.button("Refresh", help="Read the latest runs now instead of waiting up to a minute"):
+        pipeline_snapshot.clear()
+        st.rerun()
     st.caption("Where the data comes from, how fresh it is, and what was rejected. Refreshed every minute.")
     try:
         snap = pipeline_snapshot()
@@ -249,7 +257,7 @@ def pipeline_page():
     m = st.columns(4)
     if finished:
         hours = (datetime.now(timezone.utc) - finished).total_seconds() / 3600
-        m[0].metric("Last successful run", f"{hours:.0f} h ago" if hours >= 1 else "under an hour ago",
+        m[0].metric("Last successful run", f"{hours:.0f} h ago" if hours >= 1 else "< 1 h ago",
                     help=f"{finished:%Y-%m-%d %H:%M} UTC")
     else:
         m[0].metric("Last successful run", "none yet")
