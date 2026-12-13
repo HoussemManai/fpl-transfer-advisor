@@ -113,3 +113,16 @@ def test_lineup_for_the_next_gameweek():
     pos = r.candidates_by_id.loc[r.lineup_bench, "position"].tolist()
     assert pos[0] == "Goalkeeper"                                   # FPL: the bench goalkeeper comes first
     assert r.vice_captain is not None and r.vice_captain != r.decision.captain
+
+
+def test_sample_squad_is_a_legal_squad():
+    from advisor.decide import check_squad
+    ids, bank = service.sample_squad(candidates())
+    check_squad(candidates().set_index("player_id"), ids)          # raises if the shape or club limit is wrong
+    assert bank >= 0 and ids == service.sample_squad(candidates())[0]   # within £100m, and deterministic
+
+
+def test_vice_captain_is_never_the_captain_on_a_tie():
+    by_id = candidates().set_index("player_id")                     # every squad player projects the same
+    xi, bench, vice = service.next_gw_lineup(by_id, SQUAD, captain="P1")
+    assert vice != "P1"

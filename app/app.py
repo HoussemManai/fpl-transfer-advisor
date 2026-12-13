@@ -27,12 +27,13 @@ import streamlit as st  # noqa: E402
 
 import pipeline_data as pdata  # noqa: E402
 from advisor.chips import CHIP_NAMES  # noqa: E402
-from advisor.decide import HIT_COST, HIT_MARGIN, MIN_GAIN_FREE  # noqa: E402
-from advisor.service import ROUTES, advise  # noqa: E402
+from advisor.decide import HIT_COST, HIT_MARGIN, MAX_SAVED_TRANSFERS, MIN_GAIN_FREE, UNLIMITED_CHIPS  # noqa: E402
+from advisor.service import ROUTES, advise, sample_squad  # noqa: E402
 from ingestion.db import connect, db_down_message  # noqa: E402
 
 OURS, FPL = "#257de0", "#f47230"                    # validated categorical pair (slots 1 and 2)
 POS_SHORT = {"Goalkeeper": "GK", "Defender": "DEF", "Midfielder": "MID", "Forward": "FWD"}
+POS_ORDER = {"Goalkeeper": 0, "Defender": 1, "Midfielder": 2, "Forward": 3}
 CHIP_CHOICES = {"No chip": None, **{name: key for key, name in CHIP_NAMES.items()}}
 
 st.set_page_config(page_title="FPL Transfer Advisor", page_icon="⚽", layout="wide")
@@ -71,17 +72,28 @@ def advisor_page():
         team_id = c1.text_input("Team ID", placeholder="1234567")
         chip_label = c2.selectbox("Chip you plan to play this week", list(CHIP_CHOICES))
         ft_label = c3.selectbox("Free transfers", ["Work it out from my history", "0", "1", "2", "3", "4", "5"])
-        submitted = st.form_submit_button("Get advice", type="primary")
+        b1, b2 = st.columns([1, 5])
+        submitted = b1.form_submit_button("Get advice", type="primary")
+        sample = b2.form_submit_button("Try a sample squad",
+                                       help="No team ID needed: a squad built from the current projections. "
+                                            "Also works when the FPL API is down.")
 
-    if submitted:
-        if not team_id.strip().isdigit():
+    if submitted or sample:
+        if submitted and not team_id.strip().isdigit():
             st.error("Enter your team ID: digits only, e.g. 1234567.")
             return
         free = None if ft_label.startswith("Work") else int(ft_label)
-        with st.spinner("Reading your squad and working out the best moves..."):
+        with st.spinner("Reading the squad and working out the best moves..."):
             try:
-                st.session_state.result = advise(team_id=int(team_id), free_transfers=free,
-                                                 chip=CHIP_CHOICES[chip_label])
+                if sample:
+                    ids, bank = sample_squad()
+                    r = advise(squad_ids=ids, bank_tenths=bank, free_transfers=free, chip=CHIP_CHOICES[chip_label])
+                    r.source = ("sample squad: the best projected players under a price cap per position "
+                                "(no team ID; chips assumed available)")
+                    st.session_state.result = r
+                else:
+                    st.session_state.result = advise(team_id=int(team_id), free_transfers=free,
+                                                     chip=CHIP_CHOICES[chip_label])
             except ValueError as err:
                 st.session_state.pop("result", None)
                 st.error(str(err))
@@ -109,14 +121,28 @@ def show_advice(r):
         (st.warning if line.startswith("⚠") else st.caption)(line.lstrip("⚠ "))
     st.caption(r.source)
 
-    # 1. the verdict
+    # 1. the verdict (same rules as the command line's report)
     free_swaps = [s for s in d.swaps if s.cost == 0]
     hit_swaps = [s for s in d.swaps if s.cost > 0]
-    if d.verdict == "TRANSFER":
-        headline = f"Transfer: {', '.join(f'{s.out_name} → {s.in_name}' for s in free_swaps) or 'see below'}"
-        st.success(f"**{headline}**")
+    unlimited = (r.chosen_chip or "") in UNLIMITED_CHIPS
+    plural = lambda n: f"{n} saved transfer{'s' if n != 1 else ''}"
+    if unlimited:                                  # Wildcard / Free Hit: every change is free
+        chip = CHIP_NAMES[r.chosen_chip]
+        if d.swaps:
+            st.success(f"**{chip}: make {len(d.swaps)} change{'s' if len(d.swaps) != 1 else ''} (no hit cost)**")
+        else:
+            st.info(f"**{chip}: no change is worth making.**")
+        st.caption(f"You keep your {plural(r.free_transfers)} for next week "
+                   f"(a {chip} week doesn't add or use any).")
+    elif d.verdict == "TRANSFER":
+        shown = free_swaps or hit_swaps            # with 0 free transfers, the hit is the recommendation
+        st.success(f"**Transfer: {', '.join(f'{s.out_name} → {s.in_name}' for s in shown)}**")
+        unused = r.free_transfers - len(free_swaps)
+        if unused > 0:
+            st.caption(f"Using {len(free_swaps)} of your {r.free_transfers} free transfers: keep the other {unused} "
+                       f"({min(unused + 1, MAX_SAVED_TRANSFERS)} next week).")
     elif d.verdict == "ROLL":
-        st.info(f"**Roll your transfer.** You'll have {min(r.free_transfers + 1, 5)} next week.")
+        st.info(f"**Roll your transfer.** You'll have {min(r.free_transfers + 1, MAX_SAVED_TRANSFERS)} next week.")
     else:
         st.info("**Keep your team.** No move is worth it this week.")
 
@@ -133,7 +159,8 @@ def show_advice(r):
         for s in d.swaps:
             with st.container(border=True):
                 left, right = st.columns([3, 2])
-                cost = "free transfer" if s.cost == 0 else f"-{s.cost} hit (optional)"
+                cost = ("no hit cost" if unlimited else "free transfer" if s.cost == 0
+                        else f"-{s.cost} hit" + (" (optional)" if free_swaps else ""))
                 left.markdown(f"#### {s.out_name} → {s.in_name}")
                 left.markdown(f"{POS_SHORT[s.in_position]} · {s.in_team} · {money(s.in_price_tenths)} · {cost}")
                 left.markdown(f"**+{s.gain:.1f} pts** for your team over GW{r.gws[0]}-{r.gws[-1]} "
@@ -182,8 +209,8 @@ def show_advice(r):
     with st.expander("Your squad, the best move in each position, and the bench projection"):
         sq = by_id.loc[r.ids].assign(sell=[money(r.selling[p]) for p in r.ids],
                                      in_xi=[p in d.xi_before for p in r.ids])
-        sq = sq.assign(pos=sq.position.map(POS_SHORT)).sort_values(["pos", "projected_points_total"],
-                                                                     ascending=[True, False])
+        sq = (sq.assign(pos=sq.position.map(POS_SHORT), order=sq.position.map(POS_ORDER))
+              .sort_values(["order", "projected_points_total"], ascending=[True, False]))
         st.dataframe(sq[["pos", "web_name", "team", "price", "sell", "projected_points_total", "projected_gw_1",
                          "projected_gw_2", "projected_gw_3", "points_last_3", "in_xi", "status", "news"]]
                      .rename(columns={"web_name": "player", "projected_points_total": "next 3 GWs",
@@ -193,8 +220,9 @@ def show_advice(r):
         best = [(POS_SHORT[pos], f"{s.out_name} → {s.in_name}", round(s.gain, 1))
                 for pos, s in d.best_per_position.items() if s]
         st.dataframe(pd.DataFrame(best, columns=["position", "best move", "gain"]), hide_index=True)
-        st.caption("Bench projection (for Bench Boost): "
-                   + "  ".join(f"GW{gw} {pts:.1f}" for gw, pts in r.bench_by_gw.items()))
+        if r.bench_by_gw:                          # empty when Bench Boost is already used this half
+            st.caption("Bench projection (for Bench Boost): "
+                       + "  ".join(f"GW{gw} {pts:.1f}" for gw, pts in r.bench_by_gw.items()))
 
 
 # --- Pipeline page ------------------------------------------------------------------------------------

@@ -32,11 +32,13 @@ def app(monkeypatch):
     return AppTest.from_file(APP, default_timeout=60).run()
 
 
-def ask(at, team_id="1234567", chip=None):
+def ask(at, team_id="1234567", chip=None, free=None, sample=False):
     at.text_input[0].input(team_id)
     if chip:
         at.selectbox[0].select(chip)
-    at.button[0].click().run()
+    if free is not None:
+        at.selectbox[1].select(str(free))
+    at.button[1 if sample else 0].click().run()
     return at
 
 
@@ -57,3 +59,33 @@ def test_a_team_id_must_be_digits(app):
 def test_an_already_used_chip_shows_the_reason(app):
     at = ask(app, chip="Bench Boost")
     assert "already played Bench Boost" in at.error[0].value
+
+
+def test_a_hit_is_the_headline_when_there_is_no_free_transfer(app, monkeypatch):
+    rich = lambda: candidates().assign(projected_points_total=lambda c: c.projected_points_total.where(
+        c.player_id != STAR, 25.0))                                    # worth a -4 hit: +15 over 3 weeks
+    monkeypatch.setattr(service, "load_candidates", rich)
+    at = ask(app, free=0)
+    assert f"P{STAR}" in at.success[0].value                          # not "see below"
+    assert not any("(optional)" in m.value for m in at.markdown)       # the only move is not optional
+
+
+def test_wildcard_week_headline_and_saved_transfers(app, monkeypatch):
+    monkeypatch.setattr(service, "fetch_squad", lambda team_id: Squad(
+        gameweek=14, player_ids=SQUAD, bank_tenths=15, purchase_tenths={}, active_chip=None,
+        chips_used=[], free_transfers=2))
+    at = ask(app, chip="Wildcard")
+    assert at.success[0].value.startswith("**Wildcard: make 1 change")
+    assert any("You keep your 2 saved transfers for next week" in c.value for c in at.caption)
+
+
+def test_unused_free_transfers_are_shown(app):
+    at = ask(app)                                                      # 2 free, 1 move
+    assert any("Using 1 of your 2 free transfers: keep the other 1 (2 next week)" in c.value for c in at.caption)
+
+
+def test_sample_squad_needs_no_team_id(app):
+    at = ask(app, team_id="", sample=True)
+    assert not at.exception and not at.error
+    assert at.success or at.info                                       # a verdict is shown
+    assert any(c.value.startswith("sample squad") for c in at.caption)

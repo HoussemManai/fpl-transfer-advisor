@@ -136,6 +136,7 @@ The squad, bank and transfer history are read from the public FPL API and only k
 `streamlit run app/app.py` (http://localhost:8501). Two pages:
 
 - **Advisor:** a team ID, an optional chip and an optional number of free transfers go into `advise()` in `advisor/service.py`, the same function the command line uses, so both always agree. The page shows the data freshness and deadline first, then the verdict, each move with a chart of where the incoming player's projected points come from, the chips, the XI and bench for the next gameweek (picked on that gameweek's projections; bench goalkeeper first, then by expected points) and, folded away, the full squad.
+  **Try a sample squad** needs no team ID: it builds a legal squad from the current projections (the best players under a price cap per position, max 3 per club), so the page also works for someone without an FPL team, or when the FPL API is down.
 - **Pipeline:** read-only queries (`app/pipeline_data.py`) on the run log, silver, gold and quarantine: the last successful run and its source commit, recent runs, rows per layer and raw files on disk, quarantine per rule and per file with example rows, and the accuracy check. Cached for a minute.
 
 The team ID is only used to read the squad from the FPL API; nothing the user types is stored. `.streamlit/config.toml` turns off Streamlit's usage statistics.

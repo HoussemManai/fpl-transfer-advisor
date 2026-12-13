@@ -55,15 +55,38 @@ class AdviceResult:
     vice_captain: str | None = None
 
 
-def next_gw_lineup(by_id: pd.DataFrame, squad: list) -> tuple[list, list, str | None]:
+SAMPLE_PRICE_CAP = {"Goalkeeper": 5.0, "Defender": 5.5, "Midfielder": 7.5, "Forward": 8.0}   # sums to £99.0m
+SAMPLE_SHAPE = {"Goalkeeper": 2, "Defender": 5, "Midfielder": 5, "Forward": 3}
+
+
+def sample_squad(cands: pd.DataFrame | None = None) -> tuple[list, int]:
+    """A legal 15-player squad from the current projections, for a demo without a team ID (or when the FPL
+    API is down): per position the highest projected players under a price cap, max 3 per club.
+    Deterministic for the same data. Returns (player ids, bank in tenths)."""
+    c = load_candidates() if cands is None else cands
+    c = c[c.status.fillna("a") == "a"].sort_values(["projected_points_total", "player_id"], ascending=[False, True])
+    picked, clubs = [], {}
+    for pos, n in SAMPLE_SHAPE.items():
+        for r in c[(c.position == pos) & (c.price <= SAMPLE_PRICE_CAP[pos])].itertuples():
+            if sum(1 for p in picked if p[1] == pos) == n:
+                break
+            if clubs.get(r.team, 0) < 3:
+                picked.append((r.player_id, pos, r.price))
+                clubs[r.team] = clubs.get(r.team, 0) + 1
+    if len(picked) != 15:
+        raise ValueError("not enough players in the projections to build a sample squad")
+    return [p[0] for p in picked], 1000 - sum(to_tenths(p[2]) for p in picked)
+
+
+def next_gw_lineup(by_id: pd.DataFrame, squad: list, captain: str | None = None) -> tuple[list, list, str | None]:
     """The XI for the next gameweek only (projected_gw_1), the bench in FPL order and the vice-captain.
     The transfer search values squads over 3 gameweeks; the lineup is for the coming deadline."""
     pts = by_id.loc[squad, "projected_gw_1"].fillna(0)
     xi = best_xi(pts, by_id.loc[squad, "position"])
     rest = [p for p in squad if p not in xi]
     bench = sorted(rest, key=lambda p: (by_id.loc[p, "position"] != "Goalkeeper", -pts[p]))
-    ranked = sorted(xi, key=lambda p: -pts[p])
-    vice = by_id.loc[ranked[1], "web_name"] if len(ranked) > 1 else None
+    ranked = [p for p in sorted(xi, key=lambda p: -pts[p]) if by_id.loc[p, "web_name"] != captain]
+    vice = by_id.loc[ranked[0], "web_name"] if ranked else None      # never the captain, even on a tie
     return xi, bench, vice
 
 
@@ -203,7 +226,7 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
     fixtures = load_fixtures(gws)
     reasons = {s.in_id: why_line(by_id.loc[s.in_id], gws, fixtures) for s in d.swaps}
 
-    xi, bench, vice = next_gw_lineup(by_id, squad_after)
+    xi, bench, vice = next_gw_lineup(by_id, squad_after, d.captain)
     return AdviceResult(source=source, gws=gws, ids=ids, bank_tenths=bank, free_transfers=free_transfers,
                         free_transfers_source=ft_source,
                         chosen_chip=chip, selling=selling, decision=d, chips_available=chips,
