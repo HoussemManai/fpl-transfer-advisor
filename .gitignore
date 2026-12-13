@@ -22,3 +22,4 @@ dbt/logs/
 dbt/dbt_packages/
 logs/
 dbt/.user.yml
+.streamlit/secrets.toml
