@@ -21,7 +21,7 @@ from ingestion.db import connect
 
 from .chips import (CHIP_NAMES, ChipAdvice, available_chips, bench_boost_advice, bench_points,
                     free_hit_advice, plan_chips, triple_captain_advice, wildcard_advice)
-from .decide import Decision, decide
+from .decide import Decision, best_xi, decide
 from .fpl_api import fetch_squad
 from .selling import selling_price, to_tenths
 from .timing import load_timing, messages
@@ -49,6 +49,22 @@ class AdviceResult:
     fixtures: dict                  # (team, gw) -> ["ARS (H)", ...]
     reasons: dict                   # incoming player id -> why line
     candidates_by_id: pd.DataFrame = field(repr=False)
+    squad_after: list = field(default_factory=list)   # the 15 after the suggested transfers
+    lineup_xi: list = field(default_factory=list)     # best XI for the next gameweek (on its own projection)
+    lineup_bench: list = field(default_factory=list)  # goalkeeper first, then outfield by projected points
+    vice_captain: str | None = None
+
+
+def next_gw_lineup(by_id: pd.DataFrame, squad: list) -> tuple[list, list, str | None]:
+    """The XI for the next gameweek only (projected_gw_1), the bench in FPL order and the vice-captain.
+    The transfer search values squads over 3 gameweeks; the lineup is for the coming deadline."""
+    pts = by_id.loc[squad, "projected_gw_1"].fillna(0)
+    xi = best_xi(pts, by_id.loc[squad, "position"])
+    rest = [p for p in squad if p not in xi]
+    bench = sorted(rest, key=lambda p: (by_id.loc[p, "position"] != "Goalkeeper", -pts[p]))
+    ranked = sorted(xi, key=lambda p: -pts[p])
+    vice = by_id.loc[ranked[1], "web_name"] if len(ranked) > 1 else None
+    return xi, bench, vice
 
 
 def load_candidates() -> pd.DataFrame:
@@ -187,9 +203,11 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
     fixtures = load_fixtures(gws)
     reasons = {s.in_id: why_line(by_id.loc[s.in_id], gws, fixtures) for s in d.swaps}
 
+    xi, bench, vice = next_gw_lineup(by_id, squad_after)
     return AdviceResult(source=source, gws=gws, ids=ids, bank_tenths=bank, free_transfers=free_transfers,
                         free_transfers_source=ft_source,
                         chosen_chip=chip, selling=selling, decision=d, chips_available=chips,
                         chip_messages=chip_messages, bench_by_gw=bench_by_gw, timing=timing,
                         timing_messages=messages(timing, now, projected_from_gw=gws[0]),
-                        fixtures=fixtures, reasons=reasons, candidates_by_id=by_id)
+                        fixtures=fixtures, reasons=reasons, candidates_by_id=by_id,
+                        squad_after=squad_after, lineup_xi=xi, lineup_bench=bench, vice_captain=vice)

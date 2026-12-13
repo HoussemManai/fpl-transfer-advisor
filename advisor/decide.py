@@ -125,7 +125,8 @@ def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int, trie
         budget = selling[out_id] + bank
         pool = c[(c.position == out.position) & (~c.index.isin(squad)) & (c.price_tenths <= budget)]
         # club limit: a player from a club already at 3 is only allowed if the outgoing player is from that club
-        counts_after = pool.team.map(team_counts).fillna(0) - (pool.team == out.team).astype(int)
+        # (astype float: with pyarrow strings, mapping an empty pool gives a text column)
+        counts_after = pool.team.map(team_counts).astype(float).fillna(0) - (pool.team == out.team).astype(int)
         pool = pool[counts_after < 3]
         best = None
         ranked = (pool.value_pts + pool.full_pts).sort_values(ascending=False).index

@@ -20,10 +20,11 @@ flowchart LR
     G --> A[Advisor<br/>transfer verdict]
     F[FPL API<br/>squad by team ID] --> A
     AF[Airflow<br/>hourly check] --> E
-    G -.-> ST[Streamlit app]
+    A --> ST[Streamlit dashboard]
+    G --> ST
 ```
 
-ELT in batches, with a medallion layout: raw files on disk, silver and gold in Postgres. The dashed arrow (the Streamlit app) is the next step.
+ELT in batches, with a medallion layout: raw files on disk, silver and gold in Postgres. The dashboard shows the advice and the pipeline's health from the same tables and the same advisor code as the command line.
 
 The hard part is the source itself: it rewrites old gameweeks after publishing them (the GW11 file changed 10 times in 3 days). So the pipeline doesn't track "the last gameweek loaded". It hashes every file, reprocesses any file that changed, and upserts, so running it twice gives the same result. When a corrected file drops or breaks a row, that row is removed from silver too.
 
@@ -36,13 +37,13 @@ cp .env.example .env                # set a password (letters and digits)
 docker compose up -d                # Postgres on localhost:5433
 python3.13 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-app.txt   # the pipeline, plus Streamlit for the dashboard
 
 python -m ingestion run             # load new or changed source files, build gold with dbt
-python -m advisor verdict --team-id <your FPL team id>
+streamlit run app/app.py            # the dashboard: http://localhost:8501
 ```
 
-The team ID is the number in the address of your team's points page. Add `--details` for the full breakdown.
+In the dashboard, enter your team ID (the number in the address of your team's Points page on the FPL website). The same advice is available in the terminal: `python -m advisor verdict --team-id <your FPL team id>`, with `--details` for the full breakdown.
 
 To run the pipeline on a schedule instead of by hand:
 
@@ -78,15 +79,16 @@ The details are in [docs/how_it_works.md](docs/how_it_works.md), the reasons for
 - **Week 1:** the [plan](docs/capstone_week1_fpl.md), a [survey of 8 FPL managers](docs/user_research.md) and feasibility scripts.
 - **Week 2:** the pipeline end to end, from the source files to a verdict for a real team ([status at the end of Week 2](docs/week2_status.md)).
 - **Week 3:** Airflow, CI, recovery and correction tests, all four chips, free transfers from the history, the accuracy check (described in [how_it_works.md](docs/how_it_works.md) and [design_decisions.md](docs/design_decisions.md)).
-- **Week 4:** the Streamlit dashboard and the final presentation on 18 December (in progress).
+- **Week 4:** the Streamlit dashboard (advice by team ID, pipeline health), the runbook, and the final presentation on 18 December.
 
 ## Tech stack
 
-Python 3.13 · Postgres 16 in Docker Compose · dbt · Airflow 3.4 · pytest and dbt tests · GitHub Actions (with its own Postgres) · FPL public API · Streamlit (next)
+Python 3.13 · Postgres 16 in Docker Compose · dbt · Airflow 3.4 · pytest and dbt tests · GitHub Actions (with its own Postgres) · FPL public API · Streamlit
 
 ## Repository
 
 ```
+app/            Streamlit dashboard: Advisor and Pipeline pages
 ingestion/      extract, validation, quarantine, silver load, schedule
 dbt/            gold models, scoring rules, data tests
 advisor/        squad from the FPL API, verdict, chips; service.py is shared by the CLI and the app

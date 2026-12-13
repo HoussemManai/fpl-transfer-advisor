@@ -1,0 +1,6 @@
+# Streamlit settings for the dashboard (streamlit run app/app.py, from the project folder)
+[browser]
+gatherUsageStats = false      # no usage statistics sent to Streamlit
+
+[client]
+toolbarMode = "minimal"       # hide the developer menu (Deploy, rerun settings) for users

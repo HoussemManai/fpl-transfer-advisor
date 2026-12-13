@@ -103,3 +103,13 @@ def test_an_empty_chip_from_a_form_means_no_chip(empty):
 def test_bad_input_raises_a_clear_value_error(kwargs, message):
     with pytest.raises(ValueError, match=message):
         service.advise(now=NOW, **kwargs)
+
+
+def test_lineup_for_the_next_gameweek():
+    r = service.advise(squad_ids=SQUAD, now=NOW)
+    assert len(r.lineup_xi) == 11 and len(r.lineup_bench) == 4
+    assert set(r.lineup_xi) | set(r.lineup_bench) == set(r.squad_after)
+    assert STAR in r.lineup_xi                                      # the new forward starts
+    pos = r.candidates_by_id.loc[r.lineup_bench, "position"].tolist()
+    assert pos[0] == "Goalkeeper"                                   # FPL: the bench goalkeeper comes first
+    assert r.vice_captain is not None and r.vice_captain != r.decision.captain

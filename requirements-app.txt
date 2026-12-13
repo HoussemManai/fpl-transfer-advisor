@@ -1,0 +1,4 @@
+# The dashboard (streamlit run app/app.py). Kept apart from requirements.txt so the Airflow image
+# doesn't have to be rebuilt for it.
+-r requirements.txt
+streamlit==1.68.0

@@ -49,10 +49,18 @@ python -m advisor verdict --team-id <team id> --free-transfers 5    # override t
 python -m advisor verdict --team-id <team id> --chip wildcard       # stops if the wildcard was already played
 ```
 
-## 5. Run the tests
+## 5. The dashboard
+
+```bash
+streamlit run app/app.py
+```
+
+Open http://localhost:8501 and enter a team ID. The **Advisor** page shows the verdict first, then each move with where the incoming player's points come from, the chips, and the XI and bench for the next gameweek. The **Pipeline** page shows the last successful run and its source commit, recent runs, rows per layer, the quarantine per file, and how the projections compared with real points and FPL's own forecast.
+
+## 6. Run the tests
 
 ```bash
 python -m pytest -q -rs     # -rs lists the skipped tests and why
 ```
 
-The test suite covers hashing, validation, source corrections (withdrawn and broken rows), the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips, the shared advise() service and the recommendation text. Without Postgres or Airflow running, the tests that need them are skipped. CI starts its own Postgres, so there only the gold reconciliation and the Airflow DAG tests are skipped.
+The test suite covers hashing, validation, source corrections (withdrawn and broken rows), the reconciliation of the gold projections against an independent pandas calculation, the schedule, recovery after a failed stage, the Airflow DAG, the selling price, the API reader, the transfer rules, the timing messages, the chips, the shared advise() service, the dashboard and the recommendation text. Without Postgres or Airflow running, the tests that need them are skipped. CI starts its own Postgres, so there only the gold reconciliation and the Airflow DAG tests are skipped.

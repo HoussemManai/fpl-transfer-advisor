@@ -131,6 +131,15 @@ An invalid squad (not 2/5/5/3, more than three from one club), an unknown player
 
 The squad, bank and transfer history are read from the public FPL API and only kept in memory while the command runs. Nothing about the manager is saved or logged.
 
+## The dashboard
+
+`streamlit run app/app.py` (http://localhost:8501). Two pages:
+
+- **Advisor:** a team ID, an optional chip and an optional number of free transfers go into `advise()` in `advisor/service.py`, the same function the command line uses, so both always agree. The page shows the data freshness and deadline first, then the verdict, each move with a chart of where the incoming player's projected points come from, the chips, the XI and bench for the next gameweek (picked on that gameweek's projections; bench goalkeeper first, then by expected points) and, folded away, the full squad.
+- **Pipeline:** read-only queries (`app/pipeline_data.py`) on the run log, silver, gold and quarantine: the last successful run and its source commit, recent runs, rows per layer and raw files on disk, quarantine per rule and per file with example rows, and the accuracy check. Cached for a minute.
+
+The team ID is only used to read the squad from the FPL API; nothing the user types is stored. `.streamlit/config.toml` turns off Streamlit's usage statistics.
+
 ## Chips
 
 FPL 2026/27 gives two sets of the four chips: one for GW1 to GW19 (it must be used before the GW19 deadline) and one for GW20 to GW38, with only one chip per gameweek. The advisor first reads the chips the manager has already played (FPL history endpoint) and works out which are still available in the current half. Asking for a chip that is already used stops with a clear message. With a wildcard or free hit, transfers have no hit cost and only changes worth at least one point are listed.
