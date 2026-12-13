@@ -28,6 +28,8 @@ from .timing import load_timing, messages
 
 ROUTES = {"pts_goals": "goals", "pts_assists": "assists", "pts_clean_sheet": "clean sheets",
           "pts_defcon": "defensive", "pts_bonus": "bonus"}     # appearance left out: the same for every starter
+# every route of the dbt projection: they add up to projected_points (deductions are negative)
+ALL_ROUTES = {"pts_appearance": "appearance", **ROUTES, "pts_saves": "saves", "pts_deductions": "deductions"}
 
 
 @dataclass
@@ -53,6 +55,36 @@ class AdviceResult:
     lineup_xi: list = field(default_factory=list)     # best XI for the next gameweek (on its own projection)
     lineup_bench: list = field(default_factory=list)  # goalkeeper first, then outfield by projected points
     vice_captain: str | None = None
+
+
+@dataclass
+class Plan:
+    """The moves the manager makes, and everything that depends on them."""
+    swaps: list
+    net: float
+    bank_after_tenths: int
+    squad: list
+    captain: str | None
+    vice_captain: str | None
+    xi: list
+    bench: list
+
+
+def select_plan(r: "AdviceResult", include_hit: bool = False) -> Plan:
+    """The free-transfer plan by default; with include_hit, plus the optional -4 hit.
+    With no free move at all (0 free transfers), the hit is the plan. Captain and lineup are worked out
+    on the squad after exactly these moves, the same way decide() and advise() do."""
+    swaps = r.decision.swaps
+    free = [s for s in swaps if s.cost == 0]
+    chosen = swaps if (include_hit or not free) else free
+    squad, bank = list(r.ids), r.bank_tenths
+    for s in chosen:
+        squad = [s.in_id if p == s.out_id else p for p in squad]
+        bank += s.sell_tenths - s.in_price_tenths
+    by_id = r.candidates_by_id
+    captain = by_id.loc[by_id.loc[squad, "projected_gw_1"].idxmax(), "web_name"]
+    xi, bench, vice = next_gw_lineup(by_id, squad, captain)
+    return Plan(chosen, sum(s.net for s in chosen), bank, squad, captain, vice, xi, bench)
 
 
 SAMPLE_PRICE_CAP = {"Goalkeeper": 5.0, "Defender": 5.5, "Midfielder": 7.5, "Forward": 8.0}   # sums to £99.0m
@@ -112,6 +144,15 @@ def load_fixtures(gws: list) -> dict:
     for team, gw, opp, home in rows:
         out.setdefault((team, gw), []).append(f"{opp} ({'H' if home else 'A'})")
     return out
+
+
+def load_routes(player_id: int, gw: int) -> dict:
+    """One player's projected points for one gameweek, split by route, from the dbt model."""
+    cols = ", ".join(ALL_ROUTES)
+    with connect() as conn:
+        row = conn.execute(f"select {cols} from gold.mart_player_projection where player_id = %s and gw = %s",
+                           (player_id, gw)).fetchone()
+    return {name: float(v or 0) for name, v in zip(ALL_ROUTES.values(), row or [0] * len(ALL_ROUTES))}
 
 
 def load_freshness(now: datetime):

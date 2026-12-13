@@ -95,3 +95,41 @@ def test_the_squad_table_renders_with_number_formats(app):
     at = ask(app)
     assert not at.exception
     assert any(e.label.startswith("Your squad") for e in at.expander)
+
+
+def test_the_hit_toggle_changes_everything_that_depends_on_it(app, monkeypatch):
+    from tests.test_service import two_good_buys
+    monkeypatch.setattr(service, "load_candidates", two_good_buys)
+    at = ask(app, free=1)
+    net = lambda: {m.label: m.value for m in at.metric}["Net gain"]
+    assert "-4 hit" not in at.success[0].value
+    before = float(net().split()[0])
+    at.toggle[0].set_value(True).run()
+    assert "with a -4 hit" in at.success[0].value
+    after = float(net().split()[0])
+    assert after > before
+    assert any("#### P15 → P103" in m.value or "→ P103" in m.value for m in at.markdown)
+
+
+def test_an_invalid_id_clears_the_old_advice(app):
+    at = ask(app)                                                      # valid: advice shown
+    assert at.success
+    at = ask(at, team_id="abc")                                        # invalid: error, no advice
+    assert at.error and not at.success
+    at.run()                                                           # any later rerun: still no advice
+    assert not at.success and not at.metric
+
+
+def test_free_hit_counts_one_gameweek_and_its_chart_adds_up(app, monkeypatch):
+    monkeypatch.setattr(service, "fetch_squad", lambda team_id: Squad(
+        gameweek=14, player_ids=SQUAD, bank_tenths=15, purchase_tenths={}, active_chip=None,
+        chips_used=[], free_transfers=1))
+    routes = {"appearance": 2.0, "goals": 2.5, "assists": 0.6, "clean sheets": 0.0, "defensive": 0.0,
+              "bonus": 0.3, "saves": 0.0, "deductions": -0.2}
+    monkeypatch.setattr(service, "load_routes", lambda pid, gw: routes)
+    at = ask(app, chip="Free Hit")
+    texts = [m.value for m in at.markdown] + [c.value for c in at.caption]
+    assert any("for your team in GW15" in t for t in texts)
+    assert any("projected points in GW15 come from" in t and f"{sum(routes.values()):.1f}" in t for t in texts)
+    assert not any("over GW15-17" in t for t in texts)
+    assert any(t.startswith("goals 2.5 · assists 0.6 · bonus 0.3") and "GW15: ARS (H)" in t for t in texts)

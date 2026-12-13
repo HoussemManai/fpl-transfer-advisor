@@ -28,7 +28,7 @@ import streamlit as st  # noqa: E402
 import pipeline_data as pdata  # noqa: E402
 from advisor.chips import CHIP_NAMES  # noqa: E402
 from advisor.decide import HIT_COST, HIT_MARGIN, MAX_SAVED_TRANSFERS, MIN_GAIN_FREE, UNLIMITED_CHIPS  # noqa: E402
-from advisor.service import ROUTES, advise, sample_squad  # noqa: E402
+from advisor.service import ALL_ROUTES, advise, load_routes, sample_squad, select_plan  # noqa: E402
 from ingestion.db import connect, db_down_message  # noqa: E402
 
 OURS, FPL = "#257de0", "#f47230"                    # validated categorical pair (slots 1 and 2)
@@ -80,6 +80,7 @@ def advisor_page():
 
     if submitted or sample:
         if submitted and not team_id.strip().isdigit():
+            st.session_state.pop("result", None)          # the old advice must not come back on the next rerun
             st.error("Enter your team ID: digits only, e.g. 1234567.")
             return
         free = None if ft_label.startswith("Work") else int(ft_label)
@@ -121,10 +122,20 @@ def show_advice(r):
         (st.warning if line.startswith("⚠") else st.caption)(line.lstrip("⚠ "))
     st.caption(r.source)
 
-    # 1. the verdict (same rules as the command line's report)
     free_swaps = [s for s in d.swaps if s.cost == 0]
     hit_swaps = [s for s in d.swaps if s.cost > 0]
     unlimited = (r.chosen_chip or "") in UNLIMITED_CHIPS
+    one_week = r.chosen_chip == "freehit"           # a Free Hit squad only counts for the next gameweek
+
+    # the plan the page shows: free transfers only, unless the manager opts into the optional hit
+    include_hit = False
+    if free_swaps and hit_swaps:
+        include_hit = st.toggle(f"Include the -{HIT_COST} hit", value=False,
+                                help=f"An extra move worth at least {HIT_COST + HIT_MARGIN} points before its cost. "
+                                     "Everything below follows this choice.")
+    plan = select_plan(r, include_hit)
+
+    # 1. the verdict (same rules as the command line's report)
     plural = lambda n: f"{n} saved transfer{'s' if n != 1 else ''}"
     if unlimited:                                  # Wildcard / Free Hit: every change is free
         chip = CHIP_NAMES[r.chosen_chip]
@@ -135,8 +146,8 @@ def show_advice(r):
         st.caption(f"You keep your {plural(r.free_transfers)} for next week "
                    f"(a {chip} week doesn't add or use any).")
     elif d.verdict == "TRANSFER":
-        shown = free_swaps or hit_swaps            # with 0 free transfers, the hit is the recommendation
-        st.success(f"**Transfer: {', '.join(f'{s.out_name} → {s.in_name}' for s in shown)}**")
+        st.success(f"**Transfer: {', '.join(f'{s.out_name} → {s.in_name}' for s in plan.swaps)}**"
+                   + (f" (with a -{HIT_COST} hit)" if any(s.cost for s in plan.swaps) else ""))
         unused = r.free_transfers - len(free_swaps)
         if unused > 0:
             st.caption(f"Using {len(free_swaps)} of your {r.free_transfers} free transfers: keep the other {unused} "
@@ -148,31 +159,41 @@ def show_advice(r):
 
     m = st.columns(4)
     m[0].metric("Free transfers", r.free_transfers, help=r.free_transfers_source)
-    m[1].metric("Bank after", money(d.bank_after_tenths), help=f"Bank now: {money(r.bank_tenths)}")
-    m[2].metric("Captain", d.captain or "-", help=f"Vice-captain: {r.vice_captain}")
-    m[3].metric("Net gain", f"+{sum(s.net for s in d.swaps):.1f} pts" if d.swaps else "0",
-                help="Over the next 3 gameweeks, after any hit")
+    m[1].metric("Bank after", money(plan.bank_after_tenths), help=f"Bank now: {money(r.bank_tenths)}")
+    m[2].metric("Captain", plan.captain or "-", help=f"Vice-captain: {plan.vice_captain}")
+    m[3].metric("Net gain", f"{plan.net:+.1f} pts" if plan.swaps else "0",
+                help=f"In GW{next_gw}" if one_week else "Over the next 3 gameweeks, after any hit")
 
     # 2. the moves and where the points come from
-    if d.swaps:
+    if plan.swaps:
         st.subheader("The moves")
-        for s in d.swaps:
+        span = f"in GW{next_gw}" if one_week else f"over GW{r.gws[0]}-{r.gws[-1]}"
+        for s in plan.swaps:
             with st.container(border=True):
                 left, right = st.columns([3, 2])
                 cost = ("no hit cost" if unlimited else "free transfer" if s.cost == 0
                         else f"-{s.cost} hit" + (" (optional)" if free_swaps else ""))
+                col = "projected_gw_1" if one_week else "projected_points_total"
+                out_pts, in_pts = by_id.loc[s.out_id, col], by_id.loc[s.in_id, col]
                 left.markdown(f"#### {s.out_name} → {s.in_name}")
                 left.markdown(f"{POS_SHORT[s.in_position]} · {s.in_team} · {money(s.in_price_tenths)} · {cost}")
-                left.markdown(f"**+{s.gain:.1f} pts** for your team over GW{r.gws[0]}-{r.gws[-1]} "
-                              f"({s.out_name} {s.out_points:.1f} → {s.in_name} {s.in_points:.1f})"
-                              + ("" if s.out_starts else f". {s.out_name} was on your bench, so only part of "
-                                 "the difference counts."))
-                left.caption(r.reasons.get(s.in_id, ""))
+                left.markdown(f"**+{s.gain:.1f} pts** for your team {span} "
+                              f"({s.out_name} {out_pts:.1f} → {s.in_name} {in_pts:.1f})"
+                              + ("" if s.out_starts or one_week else f". {s.out_name} was on your bench, so only "
+                                 "part of the difference counts."))
                 p = by_id.loc[s.in_id]
-                parts = pd.DataFrame({"route": [*ROUTES.values(), "appearance"],
-                                      "points": [p[c] for c in ROUTES] + [p["pts_appearance"]]})
-                right.caption(f"Where {s.in_name}'s {p.projected_points_total:.1f} projected points come from")
-                right.altair_chart(bars(parts, "points", "route", height=170), width="stretch")
+                if one_week:      # the dbt projection for that one gameweek, and only its opponent
+                    routes = load_routes(s.in_id, next_gw)
+                    top = sorted(((v, k) for k, v in routes.items() if k not in ("appearance", "deductions")),
+                                 reverse=True)[:3]
+                    opp = ", ".join(r.fixtures.get((p.team, next_gw), ["no match"]))
+                    left.caption(" · ".join(f"{k} {v:.1f}" for v, k in top) + f"  ·  GW{next_gw}: {opp}")
+                else:             # the 3-gameweek totals from the candidates table
+                    routes = {label: float(p[c] or 0) for c, label in ALL_ROUTES.items()}
+                    left.caption(r.reasons.get(s.in_id, ""))
+                parts = pd.DataFrame({"route": list(routes), "points": list(routes.values())})
+                right.caption(f"Where {s.in_name}'s {sum(routes.values()):.1f} projected points {span} come from")
+                right.altair_chart(bars(parts, "points", "route", height=200), width="stretch")
         if hit_swaps:
             st.caption(f"A -{HIT_COST} hit is only suggested when it gains at least {HIT_COST + HIT_MARGIN} points.")
     if d.best_rejected:
@@ -188,19 +209,19 @@ def show_advice(r):
         left = [CHIP_NAMES[c] for c, ok in r.chips_available.items() if ok]
         st.caption(f"Chips left this half: {', '.join(left) if left else 'none'}")
 
-    # 4. the lineup for the next gameweek
+    # 4. the lineup for the next gameweek, after exactly the moves shown above
     st.subheader(f"Your team for GW{next_gw}")
-    st.caption(f"After the suggested transfers. Best XI on GW{next_gw} projections; "
+    st.caption(f"After the moves above. Best XI on GW{next_gw} projections; "
                "bench in FPL order (goalkeeper first, then the most likely to score).")
-    xi = by_id.loc[r.lineup_xi]
+    xi = by_id.loc[plan.xi]
     for pos in ["Goalkeeper", "Defender", "Midfielder", "Forward"]:
         players = xi[xi.position == pos].sort_values("projected_gw_1", ascending=False)
         cols = st.columns(5)
         for col, (pid, p) in zip(cols, players.iterrows()):
-            mark = " (C)" if p.web_name == d.captain else " (V)" if p.web_name == r.vice_captain else ""
+            mark = " (C)" if p.web_name == plan.captain else " (V)" if p.web_name == plan.vice_captain else ""
             col.markdown(f"**{p.web_name}{mark}**  \n{p.team} · {p.projected_gw_1:.1f} pts")
     bench = " · ".join(f"{i + 1}. {name(pid)} ({by_id.loc[pid, 'projected_gw_1']:.1f})"
-                       for i, pid in enumerate(r.lineup_bench))
+                       for i, pid in enumerate(plan.bench))
     st.markdown(f"**Bench:** {bench}")
     if r.chosen_chip == "bboost":
         st.caption("With Bench Boost all 15 players score, so the bench order doesn't matter this week.")

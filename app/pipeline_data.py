@@ -46,10 +46,12 @@ def recent_runs(conn, limit: int = 15) -> pd.DataFrame:
                max(coalesce(rows_removed, 0)) FILTER (WHERE stage = 'load') AS removed,
                max(rows_valid) FILTER (WHERE stage = 'transform') AS dbt_tests_passed,
                CASE WHEN bool_or(status = 'failed') THEN 'failed'
+                    WHEN bool_or(status = 'running') THEN 'running'          -- e.g. dbt done, commit still going
                     WHEN bool_and(stage = 'transform') THEN 'dbt only'
                     WHEN bool_or(stage = 'commit' AND status = 'success') THEN 'success'
-                    WHEN bool_or(stage = 'transform' AND status = 'success') THEN 'success (old log)'
-                    WHEN bool_or(status = 'running') THEN 'running'
+                    -- runs logged before the commit stage existed (before 11 Dec): no success marker at all
+                    WHEN bool_and(stage <> 'commit') AND bool_or(stage = 'transform' AND status = 'success')
+                         THEN 'success (old log)'
                     ELSE 'partial' END AS outcome,
                max(error_message) AS error
         FROM meta.pipeline_run_log

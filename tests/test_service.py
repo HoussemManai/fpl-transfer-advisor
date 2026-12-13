@@ -26,7 +26,7 @@ def player(pid, pos, team, total=10.0):
                 projected_points_total=total, projected_gw_1=total / 3, projected_gw_2=total / 3,
                 projected_gw_3=total / 3, gw_1=15, gw_2=16, gw_3=17,
                 pts_goals=total / 2, pts_assists=total / 5, pts_clean_sheet=0.0, pts_defcon=0.0,
-                pts_bonus=total / 10, pts_appearance=2.0)
+                pts_bonus=total / 10, pts_appearance=2.0, pts_saves=0.0, pts_deductions=0.0)
 
 
 def candidates():
@@ -126,3 +126,31 @@ def test_vice_captain_is_never_the_captain_on_a_tie():
     by_id = candidates().set_index("player_id")                     # every squad player projects the same
     xi, bench, vice = service.next_gw_lineup(by_id, SQUAD, captain="P1")
     assert vice != "P1"
+
+
+
+def two_good_buys():
+    """A midfielder worth a free transfer (+10) and a forward worth a -4 hit on top (+7, net +3)."""
+    rows = candidates()
+    extra = pd.DataFrame([player(104, "Midfielder", "XMD", total=20.0)])
+    rows = pd.concat([rows, extra], ignore_index=True)
+    return rows.assign(projected_points_total=rows.projected_points_total.where(rows.player_id != STAR, 17.0))
+
+
+def test_the_free_plan_is_the_default_and_the_hit_is_opt_in(monkeypatch):
+    monkeypatch.setattr(service, "load_candidates", two_good_buys)
+    r = service.advise(squad_ids=SQUAD, free_transfers=1, now=NOW)
+    assert [s.cost for s in r.decision.swaps] == [0, 4]               # a free move and an optional hit
+    free, both = service.select_plan(r), service.select_plan(r, include_hit=True)
+    assert [s.in_id for s in free.swaps] == [104] and 104 in free.squad and STAR not in free.squad
+    assert [s.in_id for s in both.swaps] == [104, STAR] and STAR in both.squad
+    assert round(free.net, 1) == round(r.decision.swaps[0].net, 1)
+    assert round(both.net - free.net, 1) == round(r.decision.swaps[1].gain - 4, 1)   # the hit adds its gain - 4
+    assert set(free.xi) | set(free.bench) == set(free.squad)          # the lineup follows the plan
+
+
+def test_with_no_free_transfer_the_hit_is_the_plan(monkeypatch):
+    monkeypatch.setattr(service, "load_candidates", two_good_buys)
+    r = service.advise(squad_ids=SQUAD, free_transfers=0, now=NOW)
+    plan = service.select_plan(r)
+    assert plan.swaps and all(s.cost == 4 for s in plan.swaps)
