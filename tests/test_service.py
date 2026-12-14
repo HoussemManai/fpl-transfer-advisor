@@ -154,3 +154,30 @@ def test_with_no_free_transfer_the_hit_is_the_plan(monkeypatch):
     r = service.advise(squad_ids=SQUAD, free_transfers=0, now=NOW)
     plan = service.select_plan(r)
     assert plan.swaps and all(s.cost == 4 for s in plan.swaps)
+
+
+def hit_player_is_the_big_captain():
+    """The optional hit brings in a forward with a huge GW15 (12 points): Triple Captain material."""
+    rows = two_good_buys()
+    star = rows.player_id == STAR
+    return rows.assign(projected_gw_1=rows.projected_gw_1.where(~star, 12.0),
+                       projected_points_total=rows.projected_points_total.where(~star, 18.0))
+
+
+def test_chips_follow_the_plan_shown_and_never_name_a_player_not_owned(monkeypatch):
+    monkeypatch.setattr(service, "load_candidates", hit_player_is_the_big_captain)
+    monkeypatch.setattr(service, "fetch_squad", lambda team_id: Squad(       # Bench Boost already used,
+        gameweek=14, player_ids=SQUAD, bank_tenths=0, purchase_tenths={},    # so Triple Captain is the question
+        active_chip=None, chips_used=[("bboost", 10)], free_transfers=1))
+    r = service.advise(team_id=123, now=NOW)
+    assert [s.cost for s in r.decision.swaps] == [0, 4]
+    free, both = service.select_plan(r), service.select_plan(r, include_hit=True)
+    # hit declined: P103 isn't bought, so no chip advice and no captaincy may name him
+    assert STAR not in free.squad and free.captain != f"P{STAR}"
+    assert not any(f"P{STAR}" in m for m in free.chip_messages)
+    assert free.chip_messages == r.chip_messages                       # the default advice is the free plan
+    # hit included: he is in the squad, captain, and Triple Captain is advised on him
+    assert both.captain == f"P{STAR}"
+    assert any(f"Triple Captain this week on P{STAR}" in m for m in both.chip_messages)
+    # the bench projection is worked out on each plan's own 15 players
+    assert set(free.bench_by_gw) == set(both.bench_by_gw)

@@ -58,3 +58,48 @@ def test_github_unreachable_falls_back_to_the_clock():
     now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
     assert not decide(now, now - timedelta(hours=2), DEADLINES, None, "a" * 40)[0]
     assert decide(now, now - timedelta(hours=25), DEADLINES, None, "a" * 40)[0]
+
+
+# --- should-run when the FPL API is down -----------------------------------------------------------
+
+from contextlib import contextmanager
+
+import ingestion.__main__ as cli
+from ingestion import schedule
+
+
+def api_down():
+    raise ConnectionError("FPL API unreachable")
+
+
+def test_a_forced_run_needs_neither_the_api_nor_the_database(monkeypatch, capsys):
+    monkeypatch.setattr(schedule, "fpl_deadlines", api_down)
+    def no_db():
+        raise AssertionError("a forced run must not need the database")
+    monkeypatch.setattr(cli, "connect", no_db)
+    assert cli.should_run(force=True) == 0
+    assert len(capsys.readouterr().out.strip().splitlines()[-1]) == 36     # the run id for the next tasks
+
+
+def test_the_first_run_starts_without_looking_up_deadlines(monkeypatch):
+    @contextmanager
+    def fake_connect():
+        yield object()
+    monkeypatch.setattr(cli, "connect", fake_connect)
+    monkeypatch.setattr(schedule, "last_success", lambda conn: None)         # nothing has ever run
+    def no_deadlines(conn):
+        raise AssertionError("the first run must not need deadlines")
+    monkeypatch.setattr(schedule, "deadlines", no_deadlines)
+    assert cli.should_run(force=False) == 0
+
+
+def test_no_deadlines_anywhere_falls_back_to_commit_and_clock(monkeypatch):
+    class NoSilver:
+        @contextmanager
+        def transaction(self):
+            yield
+        def execute(self, *a, **k):
+            raise RuntimeError('relation "silver.gameweeks" does not exist')
+    monkeypatch.setattr(schedule, "fpl_deadlines", api_down)
+    times, source = schedule.deadlines(NoSilver())
+    assert times == [] and source.startswith("nowhere")

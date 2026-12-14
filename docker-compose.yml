@@ -45,7 +45,7 @@ services:
     volumes:
       - ./:/opt/project          # the project, its data/ folder and the DAG, shared with your Mac
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"     # only this computer can open the Airflow admin page
     command: >
       bash -c "/opt/airflow/pipeline-venv/bin/python /opt/project/orchestration/create_airflow_db.py
       && airflow standalone"

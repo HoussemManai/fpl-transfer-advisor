@@ -40,11 +40,12 @@ select
     max(availability)              as availability,
     max(expected_minutes)          as expected_minutes,
     -- each route = per-90 value x minutes share x availability, summed over the gameweek's fixtures
+    -- only real fixtures count: in a blank gameweek (no match_id) every route and the total are 0
     {% for r in ['appearance', 'goals', 'assists', 'clean_sheet', 'defcon', 'saves', 'bonus', 'deductions'] %}
-    coalesce(sum(r_{{ r }} * minutes_share * availability), 0) as pts_{{ r }},
+    coalesce(sum(r_{{ r }} * minutes_share * availability) filter (where match_id is not null), 0) as pts_{{ r }},
     {% endfor %}
     coalesce(sum((r_appearance + r_goals + r_assists + r_clean_sheet + r_defcon + r_saves + r_bonus + r_deductions)
-                 * minutes_share * availability), 0) as projected_points,
+                 * minutes_share * availability) filter (where match_id is not null), 0) as projected_points,
     -- the same without the fixture adjustment, to check against the Week 1 reference script
     max((b_appearance + b_goals + b_assists + b_clean + b_defcon + b_saves + b_bonus + b_deduct) * minutes_share)
         as points_per_match_no_fixture_adj

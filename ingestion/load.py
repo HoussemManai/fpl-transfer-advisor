@@ -56,6 +56,13 @@ def _to_db_values(df: pd.DataFrame) -> list[tuple]:
     return [tuple(None if pd.isna(v) else v for v in row) for row in df.astype(object).itertuples(index=False)]
 
 
+def mark_pending(conn, path: str, run_id) -> None:
+    """Silver now holds this file's rows but the watermark doesn't know it yet (see extract.pending_paths)."""
+    conn.execute("""INSERT INTO meta.pending_files (source_path, run_id) VALUES (%s, %s)
+                    ON CONFLICT (source_path) DO UPDATE SET run_id = EXCLUDED.run_id, loaded_at = now()""",
+                 (path, str(run_id)))
+
+
 def upsert(conn, table: str, df: pd.DataFrame, key: list, commit_sha: str, source_file: str | None = None) -> None:
     df = df.assign(source_commit=commit_sha, source_file=source_file)
     cols = list(df.columns)
@@ -153,6 +160,7 @@ def load(conn, run_id, raw_commit_dir: Path, changed_paths: list[str], commit_sh
             upsert(conn, spec.table, good, spec.key, commit_sha, source_file=path)
             if len(bad):
                 quarantine(conn, run_id, path, commit_sha, bad)
+            mark_pending(conn, path, run_id)    # same transaction: written to silver <=> marked pending
         result.rows_removed += removed
         if removed:
             log.info("%s: %s rows withdrawn by the source, removed from %s", path, removed, spec.table)

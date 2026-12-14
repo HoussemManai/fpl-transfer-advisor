@@ -59,7 +59,13 @@ def deadlines(conn) -> tuple[list, str]:
         return fpl_deadlines(), "FPL API"
     except Exception as err:
         log.warning("FPL API unreachable (%s), using the deadlines in silver.gameweeks", err)
-        rows = conn.execute("SELECT deadline_time FROM silver.gameweeks WHERE deadline_time IS NOT NULL").fetchall()
+        try:
+            with conn.transaction():            # a savepoint: a missing table doesn't break the connection
+                rows = conn.execute("SELECT deadline_time FROM silver.gameweeks "
+                                    "WHERE deadline_time IS NOT NULL").fetchall()
+        except Exception as err2:
+            log.warning("no deadlines available (%s): deciding on the source commit and the clock only", err2)
+            return [], "nowhere (FPL API down, no silver.gameweeks yet)"
         return [r[0] for r in rows], "silver.gameweeks"
 
 

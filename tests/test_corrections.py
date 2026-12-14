@@ -146,3 +146,45 @@ def test_full_reload_removes_rows_no_file_contains(db):
     assert count() == 11
     load_version(shots(10), "monday", full=True)                         # full reload: every file was read
     assert count() == 10                                                 # (rolled back with the rest of the test)
+
+
+# --- a run that stops after writing silver, then the source reverts --------------------------------
+
+def test_interrupted_load_then_source_reverts_leaves_the_right_value(db):
+    from ingestion import extract as ex
+    conn, load_version, count = db
+    minute_of_shot_1 = lambda: conn.execute("SELECT minute FROM silver.shots WHERE match_id = %s AND shot_index = 1",
+                                            (MATCH,)).fetchone()[0]
+    v90 = shots(10).assign(minute=lambda d: d.minute.where(d.shot_index != "1", "90"))
+    v89 = v90.assign(minute=lambda d: d.minute.where(d.shot_index != "1", "89"))
+    h90, h89 = "hash-of-the-90-version", "hash-of-the-89-version"
+    done = lambda h: [ex.ChangedFile(PATH, h, 10, False)]
+
+    # a successful run with the 90 version: silver and watermark agree
+    load_version(v90, "c1")
+    ex.commit_state(conn, done(h90), "c1")
+    assert minute_of_shot_1() == 90 and ex.pending_paths(conn) == set()
+
+    # the source changes 90 -> 89; the run writes silver, then stops before saving the watermark
+    assert ex.files_to_process({PATH: h89}, ex.load_state(conn), ex.pending_paths(conn)) == [PATH]
+    load_version(v89, "c2")
+    assert minute_of_shot_1() == 89 and ex.pending_paths(conn) == {PATH}
+
+    # the source reverts to 90: same hash as the watermark, so by hash alone nothing changed...
+    assert ex.detect_changes({PATH: h90}, ex.load_state(conn)) == []
+    # ...but the file is pending, so the next run reprocesses it
+    assert ex.files_to_process({PATH: h90}, ex.load_state(conn), ex.pending_paths(conn)) == [PATH]
+    load_version(v90, "c3")
+    ex.commit_state(conn, done(h90), "c3")
+    assert minute_of_shot_1() == 90                                     # PostgreSQL holds the source's value
+    assert ex.pending_paths(conn) == set()
+
+
+def test_a_rejected_file_is_not_marked_pending(db):
+    from ingestion import extract as ex
+    conn, load_version, count = db
+    load_version(shots(30), "c1")
+    ex.commit_state(conn, [ex.ChangedFile(PATH, "h", 30, False)], "c1")
+    with pytest.raises(ld.ShrunkFile):
+        load_version(shots(5), "c2")                                   # rolled back as a whole
+    assert ex.pending_paths(conn) == set()

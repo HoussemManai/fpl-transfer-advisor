@@ -75,6 +75,15 @@ ALTER TABLE meta.quarantine_records ADD COLUMN IF NOT EXISTS row_hash TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_quarantine_row
     ON meta.quarantine_records (source_file, failed_rule, row_hash);
 
+-- Files written to silver by a run whose watermark wasn't saved yet. The next run reprocesses them whatever
+-- their hash: if the source reverted a file to the version the watermark already knows, the hash alone would
+-- say "unchanged" and silver would keep the values of the failed run.
+CREATE TABLE IF NOT EXISTS meta.pending_files (
+    source_path TEXT PRIMARY KEY,
+    run_id      UUID,
+    loaded_at   TIMESTAMPTZ DEFAULT now()
+);
+
 -- How many silver rows a load removed because the source withdrew them (see sync_file in load.py).
 ALTER TABLE meta.pipeline_run_log ADD COLUMN IF NOT EXISTS rows_removed INT DEFAULT 0;
 

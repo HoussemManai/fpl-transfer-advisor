@@ -90,6 +90,18 @@ def raw_commit_dir(commit_sha: str) -> Path:
     return settings.raw_dir / f"commit={commit_sha[:12]}"
 
 
+def pending_paths(conn) -> set:
+    """Files a failed run wrote to silver without saving the watermark."""
+    return {r[0] for r in conn.execute("SELECT source_path FROM meta.pending_files").fetchall()}
+
+
+def files_to_process(current: dict, previous: dict, pending: set) -> list:
+    """Changed files by hash, plus pending ones whatever their hash: a source that reverted to the version
+    the watermark knows would otherwise look unchanged while silver holds the failed run's values."""
+    changed = set(detect_changes(current, previous))
+    return sorted(changed | (pending & set(current)))
+
+
 def extract(conn, commit_sha: str, full: bool = False) -> tuple[list[ChangedFile], int]:
     """Copy new/changed files to the raw layer. Returns (changed files, number of files checked).
     full=True ignores the state and reprocesses every file (backfill after a fix or for a new database)."""
@@ -100,7 +112,7 @@ def extract(conn, commit_sha: str, full: bool = False) -> tuple[list[ChangedFile
         if f.exists():
             current[rel] = sha256_of(f)
     previous = {} if full else load_state(conn)
-    changed_paths = detect_changes(current, previous)
+    changed_paths = files_to_process(current, previous, pending_paths(conn))
 
     commit_dir = raw_commit_dir(commit_sha)
     changed = []
@@ -129,3 +141,5 @@ def commit_state(conn, changed: list[ChangedFile], commit_sha: str) -> None:
                    SET last_sha256 = EXCLUDED.last_sha256, last_commit_sha = EXCLUDED.last_commit_sha,
                        last_processed_at = now(), is_frozen = FALSE""",
                 (c.path, c.sha256, commit_sha))
+        # the watermark now matches silver for these files: no longer pending
+        conn.execute("DELETE FROM meta.pending_files WHERE source_path = ANY(%s)", ([c.path for c in changed],))

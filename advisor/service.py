@@ -57,6 +57,19 @@ class AdviceResult:
     vice_captain: str | None = None
 
 
+def default_swaps(d: Decision) -> list:
+    """The moves recommended without asking: the free ones, or the hit when there is no free move."""
+    free = [s for s in d.swaps if s.cost == 0]
+    return free or list(d.swaps)
+
+
+def apply_swaps(ids: list, swaps: list) -> list:
+    squad = list(ids)
+    for s in swaps:
+        squad = [s.in_id if p == s.out_id else p for p in squad]
+    return squad
+
+
 @dataclass
 class Plan:
     """The moves the manager makes, and everything that depends on them."""
@@ -68,23 +81,27 @@ class Plan:
     vice_captain: str | None
     xi: list
     bench: list
+    chip_messages: list
+    bench_by_gw: dict
 
 
 def select_plan(r: "AdviceResult", include_hit: bool = False) -> Plan:
     """The free-transfer plan by default; with include_hit, plus the optional -4 hit.
     With no free move at all (0 free transfers), the hit is the plan. Captain and lineup are worked out
     on the squad after exactly these moves, the same way decide() and advise() do."""
-    swaps = r.decision.swaps
-    free = [s for s in swaps if s.cost == 0]
-    chosen = swaps if (include_hit or not free) else free
-    squad, bank = list(r.ids), r.bank_tenths
-    for s in chosen:
-        squad = [s.in_id if p == s.out_id else p for p in squad]
-        bank += s.sell_tenths - s.in_price_tenths
+    chosen = list(r.decision.swaps) if include_hit else default_swaps(r.decision)
+    squad = apply_swaps(r.ids, chosen)
+    bank = r.bank_tenths + sum(s.sell_tenths - s.in_price_tenths for s in chosen)
     by_id = r.candidates_by_id
     captain = by_id.loc[by_id.loc[squad, "projected_gw_1"].idxmax(), "web_name"]
     xi, bench, vice = next_gw_lineup(by_id, squad, captain)
-    return Plan(chosen, sum(s.net for s in chosen), bank, squad, captain, vice, xi, bench)
+    if chosen == default_swaps(r.decision):            # the default plan: chips were worked out in advise()
+        messages, bench_by_gw = r.chip_messages, r.bench_by_gw
+    else:                                               # chips and bench on the 15 players of this plan
+        available = r.chips_available or {c: True for c in CHIP_NAMES}
+        messages, bench_by_gw = chip_plan(by_id.reset_index(), by_id, r.ids, squad, r.selling, r.bank_tenths,
+                                          r.free_transfers, r.chosen_chip, available, r.gws, chosen)
+    return Plan(chosen, sum(s.net for s in chosen), bank, squad, captain, vice, xi, bench, messages, bench_by_gw)
 
 
 SAMPLE_PRICE_CAP = {"Goalkeeper": 5.0, "Defender": 5.5, "Midfielder": 7.5, "Forward": 8.0}   # sums to £99.0m
@@ -168,8 +185,9 @@ def why_line(r, gws: list, fixtures: dict) -> str:
             + "  ·  next: " + ", ".join(opponents))
 
 
-def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, chosen, available, gws, d):
-    """Advice for every chip still available. Returns (messages in display order, bench points per gameweek)."""
+def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, chosen, available, gws, swaps):
+    """Advice for every chip still available, on squad_after (the squad after exactly `swaps`).
+    Returns (messages in display order, bench points per gameweek)."""
     next_gw = gws[0]
     bb = bench_boost_advice(by_id, squad_after, gws, available["bboost"])
     if chosen:                                   # a chip is played this week: say what it does, nothing else
@@ -192,7 +210,7 @@ def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, cho
     if available["wildcard"]:
         # what a wildcard would add over the normal plan, both measured as gain in squad value
         wc = decide(cands, ids, selling, bank, free_transfers, "wildcard")
-        extra = sum(s.gain for s in wc.swaps) - sum(s.net for s in d.swaps)
+        extra = sum(s.gain for s in wc.swaps) - sum(s.net for s in swaps)
         advices.append(wildcard_advice(extra))
     return [a.message for a in plan_chips(advices, next_gw)], bb.bench_by_gw
 
@@ -253,13 +271,13 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
     selling = {pid: selling_price(paid[pid], to_tenths(by_id.loc[pid, "price"])) for pid in ids}
     d = decide(cands, ids, selling, bank, free_transfers, chip)      # raises ValueError for an invalid squad
 
-    # 4. chips: advice on the squad after the suggested transfers
-    squad_after = list(ids)
-    for s in d.swaps:
-        squad_after = [s.in_id if p == s.out_id else p for p in squad_after]
+    # 4. chips: advice on the squad after the default plan (free transfers; the hit only if there is no free
+    #    move). The dashboard's "include the hit" recomputes them on its own squad (select_plan).
+    plan_swaps = default_swaps(d)
+    squad_after = apply_swaps(ids, plan_swaps)
     available = chips if chips is not None else {c: True for c in CHIP_NAMES}
     chip_messages, bench_by_gw = chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers,
-                                           chip, available, gws, d)
+                                           chip, available, gws, plan_swaps)
 
     # 5. freshness, fixtures, the why of each incoming player
     now = now or datetime.now(timezone.utc)

@@ -33,6 +33,13 @@ CREATE TABLE IF NOT EXISTS meta.pipeline_run_log (
 );
 
 -- Rows that failed validation, kept for investigation instead of entering the clean layer.
+-- files written to silver whose watermark isn't saved yet: reprocessed by the next run (see extract.py)
+CREATE TABLE IF NOT EXISTS meta.pending_files (
+    source_path TEXT PRIMARY KEY,
+    run_id      UUID,
+    loaded_at   TIMESTAMPTZ DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS meta.quarantine_records (
     id              BIGSERIAL PRIMARY KEY,
     run_id          UUID NOT NULL,

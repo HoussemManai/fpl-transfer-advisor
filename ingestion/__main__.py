@@ -61,15 +61,24 @@ def transform(conn, run_id, commit) -> int:
 
 
 def should_run(force: bool) -> int:
-    with connect() as conn:
-        now = datetime.now(timezone.utc)
-        times, source = schedule.deadlines(conn)
-        latest = None if force else schedule.source_commit(settings.source_repo)
-        go, reason = (True, "started by hand") if force else schedule.decide(
-            now, schedule.last_success(conn), times, latest, schedule.processed_commit(conn))
-    log.info("%s (deadlines from %s)", reason, source)
-    if not go:
-        return SKIP
+    """Exit 0 and print a run id when the pipeline should run, exit SKIP otherwise.
+    A forced run and the first run ever don't depend on anything outside: not the FPL API (it may be down)
+    and not silver.gameweeks (it doesn't exist before the first load)."""
+    if force:
+        log.info("started by hand")
+    else:
+        with connect() as conn:
+            last = schedule.last_success(conn)
+            if last is None:
+                go, reason, source = True, "first run", "not needed"
+            else:
+                times, source = schedule.deadlines(conn)
+                go, reason = schedule.decide(datetime.now(timezone.utc), last, times,
+                                             schedule.source_commit(settings.source_repo),
+                                             schedule.processed_commit(conn))
+        log.info("%s (deadlines from %s)", reason, source)
+        if not go:
+            return SKIP
     print(uuid.uuid4(), flush=True)   # the last line of output: the run id the next tasks use (XCom)
     return 0
 

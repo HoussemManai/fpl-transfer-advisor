@@ -203,7 +203,7 @@ def show_advice(r):
 
     # 3. chips
     st.subheader("Chips")
-    for msg in r.chip_messages:
+    for msg in plan.chip_messages:                 # worked out on the 15 players of the plan shown
         st.markdown(f"- {msg}")
     if r.chips_available is not None:
         left = [CHIP_NAMES[c] for c, ok in r.chips_available.items() if ok]
@@ -245,9 +245,9 @@ def show_advice(r):
         best = [(POS_SHORT[pos], f"{s.out_name} → {s.in_name}", round(s.gain, 1))
                 for pos, s in d.best_per_position.items() if s]
         st.dataframe(pd.DataFrame(best, columns=["position", "best move", "gain"]), hide_index=True)
-        if r.bench_by_gw:                          # empty when Bench Boost is already used this half
+        if plan.bench_by_gw:                       # empty when Bench Boost is already used this half
             st.caption("Bench projection (for Bench Boost): "
-                       + "  ".join(f"GW{gw} {pts:.1f}" for gw, pts in r.bench_by_gw.items()))
+                       + "  ".join(f"GW{gw} {pts:.1f}" for gw, pts in plan.bench_by_gw.items()))
 
 
 # --- Pipeline page ------------------------------------------------------------------------------------

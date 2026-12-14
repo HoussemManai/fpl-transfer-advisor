@@ -133,3 +133,15 @@ def test_free_hit_counts_one_gameweek_and_its_chart_adds_up(app, monkeypatch):
     assert any("projected points in GW15 come from" in t and f"{sum(routes.values()):.1f}" in t for t in texts)
     assert not any("over GW15-17" in t for t in texts)
     assert any(t.startswith("goals 2.5 · assists 0.6 · bonus 0.3") and "GW15: ARS (H)" in t for t in texts)
+
+
+def test_chips_on_screen_follow_the_toggle(app, monkeypatch):
+    from tests.test_service import hit_player_is_the_big_captain
+    monkeypatch.setattr(service, "load_candidates", hit_player_is_the_big_captain)
+    at = ask(app, free=1)                          # Bench Boost is used in this squad: TC is the question
+    chips = lambda: [m.value for m in at.markdown if m.value.startswith("- ")]
+    assert not any(f"P{STAR}" in c for c in chips())                    # hit off: P103 isn't owned
+    at.toggle[0].set_value(True).run()
+    assert any(f"Triple Captain this week on P{STAR}" in c for c in chips())   # hit on: he is
+    at.toggle[0].set_value(False).run()
+    assert not any(f"P{STAR}" in c for c in chips())                    # and back

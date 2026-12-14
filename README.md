@@ -104,6 +104,9 @@ scripts/        Week 1 feasibility tests
 - FPL hides this week's transfers until the deadline, so the advice uses your squad as it was at the last deadline. Run it before you make your transfers.
 - Free transfers are worked out from the history. A one-off top-up from FPL wouldn't show there; `--free-transfers` corrects it.
 - Airflow runs on my laptop, so it only runs while the laptop and Docker are on.
+- A player added mid-season with no match history gets no projection, so he is never suggested; a squad that holds one gets a clear error naming him.
+- If a source CSV disappears, normal runs keep its last rows in silver. `--full` removes rows no current file contains, so check the source before running it (see the runbook).
+- At the end of the season there are no fixtures left to project, so the advice stops; a new season needs a new `season=` folder and a fresh start of the free-transfer count.
 - The model settings (form half-life, home advantage) are starting values. Only a few gameweeks of accuracy have been measured so far.
 
 ## Data and credits

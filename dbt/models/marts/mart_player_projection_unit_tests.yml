@@ -1,0 +1,36 @@
+# A made-up forward (90 minutes, 0.5 xG per 90, nothing else) in three gameweeks:
+# GW16 blank (no fixture), GW17 one fixture, GW18 a double. Every route must follow the fixtures.
+unit_tests:
+  - name: blank_single_and_double_gameweeks
+    model: mart_player_projection
+    given:
+      - input: ref('dim_player')
+        rows:
+          - {player_id: 1, web_name: Test, position: Forward, team_code: 1, team: TST}
+      - input: ref('int_player_form')
+        rows:
+          - {player_id: 1, expected_minutes: 90, xg_per90: 0.5, xa_per90: 0, xgc_per90: 0, saves_per90: 0,
+             bonus_per90: 0, yellow_per90: 0, red_per90: 0, defcon_hit_rate: 0}
+      - input: ref('int_player_availability')
+        rows:
+          - {player_id: 1, gw: 16, availability: 1.0}
+          - {player_id: 1, gw: 17, availability: 1.0}
+          - {player_id: 1, gw: 18, availability: 1.0}
+      - input: ref('scoring_rules')
+        rows:
+          - {position: Forward, appearance_pts: 2, goal_pts: 4, assist_pts: 3, clean_sheet_pts: 0,
+             defcon_pts: 2, conceded_penalty_per_goal: 0, points_per_save: 0}
+      - input: ref('int_fixture_difficulty')
+        rows:
+          - {team_code: 1, gw: 17, match_id: 'm1', attack_mult: 1.0, defence_mult: 1.0}
+          - {team_code: 1, gw: 18, match_id: 'm2', attack_mult: 1.0, defence_mult: 1.0}
+          - {team_code: 1, gw: 18, match_id: 'm3', attack_mult: 1.0, defence_mult: 1.0}
+    expect:
+      # dbt compares values as text, and Postgres keeps the NUMERIC scale of the model's arithmetic,
+      # so 2 points appear as 2.000000000000000000000. The blank gameweek must be all zeros.
+      rows:
+        - {player_id: 1, gw: 16, n_fixtures: 0, pts_appearance: 0, pts_goals: 0, projected_points: 0}
+        - {player_id: 1, gw: 17, n_fixtures: 1, pts_appearance: "2.000000000000000000000",
+           pts_goals: "2.00000000000000000000000", projected_points: 4}
+        - {player_id: 1, gw: 18, n_fixtures: 2, pts_appearance: "4.000000000000000000000",
+           pts_goals: "4.00000000000000000000000", projected_points: 8}
