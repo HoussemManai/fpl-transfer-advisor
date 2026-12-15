@@ -196,8 +196,7 @@ def test_a_rejected_file_is_not_marked_pending(db):
 OTHER = "GW98/shots.csv"
 
 
-@pytest.fixture
-def source(db, monkeypatch, tmp_path):
+def fake_source(db, monkeypatch, tmp_path):
     """A fake source checkout with two shot files, run through the real extract, load and watermark."""
     from ingestion import extract as ex
     from ingestion.config import Settings
@@ -228,8 +227,15 @@ def source(db, monkeypatch, tmp_path):
     other = shots(5).assign(match_id="test-correction-other")
     write(PATH, shots(10))
     write(OTHER, other)
-    assert run("c1") == [OTHER, PATH] and count() == 10
     return conn, ex, count, write, run, flagged, src, other
+
+
+@pytest.fixture
+def source(db, monkeypatch, tmp_path):
+    """The fake source after one successful run."""
+    conn, ex, count, write, run, flagged, src, other = parts = fake_source(db, monkeypatch, tmp_path)
+    assert run("c1") == [OTHER, PATH] and count() == 10
+    return parts
 
 
 def test_missing_file_keeps_its_rows_on_normal_and_full_runs(source):
@@ -260,3 +266,34 @@ def test_confirmed_deletion_then_identical_file_restores_every_row_once(source):
                         (MATCH,)).fetchone()[0] == 10                   # every row, exactly once
     assert conn.execute("SELECT count(*) FROM silver.shots WHERE match_id = 'test-correction-other'"
                         ).fetchone()[0] == 5                            # the other file is untouched
+
+
+def test_file_removed_after_an_interrupted_first_load_is_flagged_and_kept(db, monkeypatch, tmp_path):
+    conn, ex, count, write, run, flagged, src, other = fake_source(db, monkeypatch, tmp_path)
+    # the first run writes silver, then stops before the watermark is saved
+    changed, _ = ex.extract(conn, "c1")
+    ld.load(conn, uuid.uuid4(), ex.raw_commit_dir("c1"), [c.path for c in changed], "c1")
+    assert count() == 10 and ex.load_state(conn) == {} and ex.pending_paths(conn) == {OTHER, PATH}
+    (src / PATH).unlink()                                               # then the file disappears
+    run("c2")
+    assert flagged() == [PATH] and count() == 10                        # flagged (used to be invisible), kept
+    run("c3", full=True)
+    assert flagged() == [PATH] and count() == 10
+    assert ld.confirm_deleted(conn, PATH) == 10                        # explicit confirmation works
+    assert count() == 0 and flagged() == [] and PATH not in ex.pending_paths(conn)
+    write(PATH, shots(10))                                              # the same CSV comes back
+    assert run("c4") == [PATH]
+    assert count() == 10 and conn.execute(
+        "SELECT count(DISTINCT shot_index) FROM silver.shots WHERE match_id = %s", (MATCH,)).fetchone()[0] == 10
+    assert flagged() == [] and ex.pending_paths(conn) == set()
+
+
+def test_file_restored_unchanged_after_an_interrupted_first_load_has_no_duplicates(db, monkeypatch, tmp_path):
+    conn, ex, count, write, run, flagged, src, other = fake_source(db, monkeypatch, tmp_path)
+    changed, _ = ex.extract(conn, "c1")
+    ld.load(conn, uuid.uuid4(), ex.raw_commit_dir("c1"), [c.path for c in changed], "c1")   # stops here
+    (src / PATH).unlink()
+    run("c2")
+    write(PATH, shots(10))                                              # back without any confirmation
+    assert PATH in run("c3")                                            # still pending: reprocessed
+    assert count() == 10 and flagged() == [] and ex.pending_paths(conn) == set()

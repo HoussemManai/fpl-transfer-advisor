@@ -22,14 +22,14 @@ from .chips import CHIP_NAMES
 from .decide import HIT_COST, HIT_MARGIN, MIN_GAIN_FREE
 from .report import summary
 from .selling import to_tenths
-from .service import INSUFFICIENT_HISTORY, advise, select_plan
+from .service import INSUFFICIENT_HISTORY, PRICE_UNAVAILABLE, advise, select_plan
 
 POS_SHORT = {"Goalkeeper": "GK", "Defender": "DEF", "Midfielder": "MID", "Forward": "FWD"}
 POS_ORDER = {"Goalkeeper": 0, "Defender": 1, "Midfielder": 2, "Forward": 3}
 
 
-def m(tenths: int) -> str:
-    return f"£{tenths / 10:.1f}m"
+def m(tenths: int | None) -> str:
+    return PRICE_UNAVAILABLE if tenths is None else f"£{tenths / 10:.1f}m"
 
 
 def print_details(d, by_id, ids, selling, gws, bench_by_gw) -> None:
@@ -44,8 +44,8 @@ def print_details(d, by_id, ids, selling, gws, bench_by_gw) -> None:
             flags.append("losing minutes")
         role = "     " if pid in d.xi_before else "bench"
         if pd.isna(r.projected_points_total):                 # no forecast: unknown, not 0
-            print(f"  {POS_SHORT[r.position]:<3}  {r.web_name:<16} {r.team:<4} {m(selling[pid]):>7} sell"
-                  f"   {INSUFFICIENT_HISTORY}")
+            sell = f"{m(selling[pid]):>7} sell" if selling[pid] is not None else f"{PRICE_UNAVAILABLE:<12}"
+            print(f"  {POS_SHORT[r.position]:<3}  {r.web_name:<16} {r.team:<4} {sell}   {INSUFFICIENT_HISTORY}")
             continue
         print(f"  {POS_SHORT[r.position]:<3}  {r.web_name:<16} {r.team:<4} {m(selling[pid]):>7} sell"
               f"   {r.projected_points_total:5.1f} pts  {role}   last 3 GWs: {int(r.points_last_3):>2} pts"

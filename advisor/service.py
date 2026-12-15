@@ -13,7 +13,9 @@ Invalid input raises ValueError with a message meant for the user (no argparse, 
 
 A squad player FPL knows but who has no forecast yet (a new signing with no matches in the data) is kept:
 he is labelled "Insufficient history", never suggested as a sale (we can't judge him), never captain, and
-counts as 0 in the lineup and Bench Boost sums (said in the chip advice). Ids FPL doesn't know are an error.
+counts as 0 in the lineup and Bench Boost sums (said in the chip advice). If his first price hasn't arrived
+either, he is shown as "Price unavailable"; only his own sale would need that price, and he is never sold.
+Ids FPL doesn't know are an error.
 """
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -61,8 +63,10 @@ class AdviceResult:
     vice_captain: str | None = None
     captain: str | None = None                        # on squad_after: the default plan, as the dashboard shows
     no_forecast: list = field(default_factory=list)   # squad players with insufficient history (no projection)
+    no_price: list = field(default_factory=list)      # squad players whose first price hasn't arrived (selling None)
 
 INSUFFICIENT_HISTORY = "Insufficient history"
+PRICE_UNAVAILABLE = "Price unavailable"
 
 
 def default_swaps(d: Decision) -> list:
@@ -192,9 +196,7 @@ def add_no_forecast_players(cands: pd.DataFrame, ids: list) -> tuple[pd.DataFram
     unknown = [pid for pid in missing if pid not in set(known.player_id)]
     if unknown:
         raise ValueError(f"unknown player ids: {unknown}")
-    no_price = known[known.price.isna()].web_name.tolist()
-    if no_price:
-        raise ValueError(f"no price yet for {', '.join(no_price)}: try again after the next data refresh")
+    # a player whose first price hasn't arrived stays (price NaN): only his own sale needs it, and he is never sold
     known = known.assign(insufficient_history=True, losing_minutes=False)
     out = pd.concat([cands.assign(insufficient_history=False), known], ignore_index=True)
     return out, missing
@@ -323,9 +325,12 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
     # 3. selling prices and the transfer decision (players with no forecast are added from the catalogue)
     cands, no_forecast = add_no_forecast_players(cands, ids)
     by_id = cands.set_index("player_id")
-    start_price = {pid: to_tenths(r.price - r.price_change_since_start) for pid, r in by_id.loc[ids].iterrows()}
-    paid = {pid: paid.get(pid, start_price[pid]) for pid in ids}
-    selling = {pid: selling_price(paid[pid], to_tenths(by_id.loc[pid, "price"])) for pid in ids}
+    no_price = [pid for pid in ids if pd.isna(by_id.loc[pid, "price"])]     # shown as "Price unavailable"
+    start_price = {pid: to_tenths(r.price - r.price_change_since_start) for pid, r in by_id.loc[ids].iterrows()
+                   if pid not in no_price}
+    paid = {pid: paid.get(pid, start_price.get(pid)) for pid in ids}
+    selling = {pid: None if pid in no_price else selling_price(paid[pid], to_tenths(by_id.loc[pid, "price"]))
+               for pid in ids}
     d = decide(cands, ids, selling, bank, free_transfers, chip)      # raises ValueError for an invalid squad
 
     # 4. chips: advice on the squad after the default plan (free transfers; the hit only if there is no free
@@ -351,4 +356,4 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
                         timing_messages=messages(timing, now, projected_from_gw=gws[0]),
                         fixtures=fixtures, reasons=reasons, candidates_by_id=by_id,
                         squad_after=squad_after, lineup_xi=xi, lineup_bench=bench, vice_captain=vice,
-                        captain=captain, no_forecast=no_forecast)
+                        captain=captain, no_forecast=no_forecast, no_price=no_price)

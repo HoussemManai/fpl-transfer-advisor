@@ -50,12 +50,15 @@ def offline(monkeypatch):
 
 
 NEWBIE = 201                                  # a midfielder FPL lists but who has no match in the data yet
+NO_PRICE = 202                                # a defender FPL lists whose first price hasn't arrived either
 
 
 def catalogue(ids):
     """The player catalogue (gold.dim_player + latest price): knows NEWBIE, not 999."""
     rows = [dict(player_id=NEWBIE, web_name="Newbie", position="Midfielder", team="CNEW", price=4.5,
-                 price_change_since_start=0.0, status="a", news=None)]
+                 price_change_since_start=0.0, status="a", news=None),
+            dict(player_id=NO_PRICE, web_name="Unpriced", position="Defender", team="CNP", price=None,
+                 price_change_since_start=None, status="a", news=None)]
     return pd.DataFrame([r for r in rows if r["player_id"] in ids],
                         columns=["player_id", "web_name", "position", "team", "price", "price_change_since_start",
                                  "status", "news"])
@@ -277,3 +280,28 @@ def test_cli_captain_when_the_hit_is_the_only_move(monkeypatch, capsys):
 def test_cli_shows_a_player_without_history(monkeypatch, capsys):
     out = run_cli(monkeypatch, capsys, "--squad", ",".join(map(str, squad_with_newbie())), "--details")
     assert "Newbie" in out and "Insufficient history" in out and "insufficient history" in out
+
+
+# --- a squad player whose first price hasn't arrived ---------------------------------------------
+
+def squad_with_unpriced():
+    return [NO_PRICE if p == 3 else p for p in SQUAD]             # replaces a defender
+
+
+def test_a_player_without_a_price_stays_and_the_rest_still_gets_advice():
+    ids = squad_with_unpriced()
+    r = service.advise(squad_ids=ids, free_transfers=1, now=NOW)  # used to stop with "no price yet"
+    assert sorted(r.ids) == sorted(ids) and len(r.ids) == 15       # all 15 players
+    assert r.no_price == [NO_PRICE] and r.no_forecast == [NO_PRICE]
+    assert r.selling[NO_PRICE] is None                             # unknown, never made up
+    assert all(s.out_id != NO_PRICE for s in r.decision.swaps)     # his sale needs his price: skipped
+    swap = r.decision.swaps[0]
+    assert (swap.in_id, swap.cost) == (STAR, 0)                    # an affordable move for another player
+    assert swap.in_price_tenths <= swap.sell_tenths + r.bank_tenths
+    plan = service.select_plan(r)
+    assert NO_PRICE in plan.squad and len(plan.squad) == 15
+
+
+def test_cli_and_dashboard_text_for_a_player_without_a_price(monkeypatch, capsys):
+    out = run_cli(monkeypatch, capsys, "--squad", ",".join(map(str, squad_with_unpriced())), "--details")
+    assert "Unpriced" in out and "Price unavailable" in out

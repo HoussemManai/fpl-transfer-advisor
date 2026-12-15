@@ -21,7 +21,7 @@ flowchart LR
     R --> V[Validate]
     V -->|bad rows| Q[(Quarantine)]
     V --> SI[(Silver<br/>8 tables in Postgres)]
-    SI --> D[dbt<br/>15 models, 43 checks]
+    SI --> D[dbt<br/>15 models, 28 tests]
     D --> G[(Gold<br/>projections)]
     G --> A[Advisor<br/>transfer verdict]
     F[FPL API<br/>squad by team ID] --> A
@@ -92,7 +92,7 @@ RECOMMENDATION FOR THE GW15 DEADLINE
 | Validation | a missing column stops the run before anything is saved; a row that breaks a rule goes to quarantine with the reason; a file with more than 5% bad rows (20% for shots) stops the run |
 | Corrections | a corrected file replaces its old rows, including rows the source removed; a file that suddenly loses most of its rows stops the run instead of deleting them; a file gone from the source keeps its rows until you confirm |
 | Recovery | a run that fails anywhere is redone by the next one, even if the source changed back in between |
-| Tests | about 170 pytest tests and 43 dbt checks, run on every push in GitHub Actions with Postgres 16 |
+| Tests | about 170 pytest tests, run by GitHub Actions (with Postgres 16) on every push and pull request; 27 dbt data tests and 1 dbt unit test, run by the pipeline in every `dbt build` |
 | Accuracy | each projection is saved before the deadline (`gold.fct_prediction_history`) and compared with the real points and FPL's forecast (`gold.mart_prediction_accuracy_gw`) |
 
 The details are in [docs/how_it_works.md](docs/how_it_works.md), the reasons for the main choices in [docs/design_decisions.md](docs/design_decisions.md), a 10-minute walkthrough in [docs/demo.md](docs/demo.md), and what to do when something goes wrong in the [runbook](docs/runbook.md).
@@ -127,7 +127,7 @@ scripts/        Week 1 feasibility tests
 - FPL hides this week's transfers until the deadline, so the advice uses your squad as it was at the last deadline. Run it before you make your transfers.
 - Free transfers are worked out from the history. A one-off top-up from FPL wouldn't show there; `--free-transfers` corrects it.
 - Airflow runs on my laptop, so it only runs while the laptop and Docker are on.
-- A player added mid-season with no match yet has no projection. In your squad he is kept and labelled "Insufficient history", never suggested as a sale or captain, and counts as 0 in the lineup and Bench Boost sums. He is never suggested as a buy.
+- A player added mid-season with no match yet has no projection. In your squad he is kept and labelled "Insufficient history", never suggested as a sale or captain, and counts as 0 in the lineup and Bench Boost sums. He is never suggested as a buy. If his first price hasn't arrived either, he shows "Price unavailable".
 - At the end of the season there are no fixtures left to project, so the advice stops; a new season needs a new `season=` folder and a fresh start of the free-transfer count.
 - The model settings (form half-life, home advantage) are starting values. Only a few gameweeks of accuracy have been measured so far.
 

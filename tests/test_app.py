@@ -11,7 +11,8 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from advisor import service  # noqa: E402
 from advisor.fpl_api import Squad  # noqa: E402
-from tests.test_service import SQUAD, STAR, candidates, catalogue, squad_with_newbie  # noqa: E402
+from tests.test_service import (SQUAD, STAR, candidates, catalogue, squad_with_newbie,  # noqa: E402
+                                squad_with_unpriced)
 
 APP = str(Path(__file__).resolve().parent.parent / "app" / "app.py")
 
@@ -159,3 +160,15 @@ def test_a_player_without_history_is_shown_and_labelled(app, monkeypatch):
     shown = " ".join(m.value for m in at.markdown)
     assert "Newbie" in shown and "nan" not in shown                 # in the lineup or bench, labelled, never "nan"
     assert {m.label: m.value for m in at.metric}["Captain"] != "Newbie"
+
+
+def test_a_player_without_a_price_is_shown_with_all_15(app, monkeypatch):
+    monkeypatch.setattr(service, "fetch_squad", lambda team_id: Squad(
+        gameweek=14, player_ids=squad_with_unpriced(), bank_tenths=15, purchase_tenths={}, active_chip=None,
+        chips_used=[("bboost", 10)], free_transfers=2))
+    at = ask(app)
+    assert not at.exception and not at.error
+    assert f"P{STAR}" in at.success[0].value                       # a move for another player
+    assert any(c.value.startswith("Unpriced: price unavailable") for c in at.caption)
+    table = at.dataframe[0].value
+    assert len(table) == 15 and "Price unavailable" in set(table["sell"])

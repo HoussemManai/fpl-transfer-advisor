@@ -103,11 +103,12 @@ def files_to_process(current: dict, previous: dict, pending: set) -> list:
 
 
 def flag_missing(conn, current: dict) -> list[str]:
-    """Files the watermark knows but the source no longer has: flag them (meta.missing_files) and warn.
-    Their silver rows are kept, on --full too, until the deletion is confirmed per file. A file that is
-    back is unflagged. Returns the missing paths."""
+    """Files we have loaded that the source no longer has: flag them (meta.missing_files) and warn.
+    "Loaded" means in the watermark (a run finished with them) or pending (a run wrote them to silver, then
+    stopped: a first load that never finished still left rows). Their silver rows are kept, on --full too,
+    until the deletion is confirmed per file. A file that is back is unflagged. Returns the missing paths."""
     from .load import rows_from_file            # load imports nothing from here; local import keeps it that way
-    missing = sorted(set(load_state(conn)) - set(current))
+    missing = sorted((set(load_state(conn)) | pending_paths(conn)) - set(current))
     with conn.transaction():
         conn.execute("DELETE FROM meta.missing_files WHERE NOT (source_path = ANY(%s))", (missing,))
         for p in missing:

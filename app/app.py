@@ -28,8 +28,8 @@ import streamlit as st  # noqa: E402
 import pipeline_data as pdata  # noqa: E402
 from advisor.chips import CHIP_NAMES  # noqa: E402
 from advisor.decide import HIT_COST, HIT_MARGIN, MAX_SAVED_TRANSFERS, MIN_GAIN_FREE, UNLIMITED_CHIPS  # noqa: E402
-from advisor.service import (ALL_ROUTES, INSUFFICIENT_HISTORY, advise, load_routes, sample_squad,  # noqa: E402
-                             select_plan)
+from advisor.service import (ALL_ROUTES, INSUFFICIENT_HISTORY, PRICE_UNAVAILABLE, advise,  # noqa: E402
+                             load_routes, sample_squad, select_plan)
 from ingestion.db import connect, db_down_message  # noqa: E402
 
 OURS, FPL = "#257de0", "#f47230"                    # validated categorical pair (slots 1 and 2)
@@ -40,8 +40,8 @@ CHIP_CHOICES = {"No chip": None, **{name: key for key, name in CHIP_NAMES.items(
 st.set_page_config(page_title="FPL Transfer Advisor", page_icon="⚽", layout="wide")
 
 
-def money(tenths: int) -> str:
-    return f"£{tenths / 10:.1f}m"
+def money(tenths: int | None) -> str:
+    return PRICE_UNAVAILABLE if tenths is None else f"£{tenths / 10:.1f}m"
 
 
 def tidy(df: pd.DataFrame) -> pd.DataFrame:
@@ -162,6 +162,9 @@ def show_advice(r):
     if r.no_forecast:
         st.caption(f"{', '.join(name(p) for p in r.no_forecast)}: {INSUFFICIENT_HISTORY.lower()} (no match in the "
                    "data yet). Kept in your squad and not judged: never suggested as a sale or as captain.")
+    if r.no_price:
+        st.caption(f"{', '.join(name(p) for p in r.no_price)}: {PRICE_UNAVAILABLE.lower()} (FPL's first price isn't in "
+                   "the data yet), so no move involving his sale is suggested.")
 
     m = st.columns(4)
     m[0].metric("Free transfers", r.free_transfers, help=r.free_transfers_source)

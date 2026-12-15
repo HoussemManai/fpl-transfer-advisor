@@ -162,7 +162,7 @@ def check_squad(c: pd.DataFrame, squad_ids: list) -> None:
 def decide(candidates: pd.DataFrame, squad_ids: list, selling_tenths: dict, bank_tenths: int,
            free_transfers: int, chip: str | None = None) -> Decision:
     c = candidates.set_index("player_id").copy()
-    c["price_tenths"] = (c.price * 10).round().astype(int)
+    c["price_tenths"] = (c.price * 10).round().fillna(0).astype(int)   # no price yet: never bought or sold
     c["news"] = c.news.fillna("")
     missing = [p for p in squad_ids if p not in c.index]
     if missing:
