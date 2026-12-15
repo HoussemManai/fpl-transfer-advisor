@@ -44,6 +44,8 @@ The `meta` schema is the pipeline's own bookkeeping:
 | Table | Key | What it holds |
 |---|---|---|
 | `meta.pipeline_state` | `source_path` | the watermark: the hash and source commit of the last processed version of each file |
+| `meta.pending_files` | `source_path` | files written to silver by a run whose watermark isn't saved yet: the next run reprocesses them |
+| `meta.missing_files` | `source_path` | files the watermark knows that are gone from the source: their rows are kept until `confirm-deleted` |
 | `meta.pipeline_run_log` | `run_id`, `stage` | one row per stage per run: status, files and rows read, loaded, quarantined and removed, the error message |
 | `meta.quarantine_records` | `id` (unique on file, rule and row hash) | each rejected row as it was in the source, with the rule it failed, the file and the commit |
 

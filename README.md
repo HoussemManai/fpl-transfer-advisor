@@ -6,21 +6,27 @@ Every week before the Fantasy Premier League deadline I have the same question: 
 
 Data engineering capstone · Houssem Manai · Garlic-Runs cohort
 
+## What it does
+
+- **Advice for one squad.** The transfer (or not), captain and vice-captain, when to play each of the 4 chips, and the lineup for the next gameweek. An optional −4 hit is shown only if you switch it on. The dashboard and the command line call the same code (`advisor/service.py`), so they always agree. No FPL team ID, or the FPL API is down? **Try a sample squad** gives the same advice for a demo squad.
+- **A source that changes under you, handled safely.** If the source corrects, removes or brings back a file, silver follows it. Nothing is deleted without your confirmation, and a run that stops halfway is fixed by the next one.
+- **A pipeline you can watch.** The Pipeline page shows how fresh the data is, the last runs, how much data each layer holds, the rejected rows with examples, and how accurate the projections were compared with FPL's own forecast.
+
 ## Architecture
 
 ```mermaid
 flowchart LR
-    S[FPL-Core-Insights<br/>CSV files on GitHub] --> E[Extract<br/>hash check per file]
+    S[FPL-Core-Insights<br/>156 CSV files on GitHub] --> E[Extract<br/>hash check per file]
     E --> R[(Raw files<br/>one folder per source commit)]
     R --> V[Validate]
     V -->|bad rows| Q[(Quarantine)]
-    V --> SI[(Silver<br/>Postgres)]
-    SI --> D[dbt models and tests]
+    V --> SI[(Silver<br/>8 tables in Postgres)]
+    SI --> D[dbt<br/>15 models, 43 checks]
     D --> G[(Gold<br/>projections)]
     G --> A[Advisor<br/>transfer verdict]
     F[FPL API<br/>squad by team ID] --> A
     AF[Airflow<br/>hourly check] --> E
-    A --> ST[Streamlit dashboard]
+    A --> ST[Streamlit dashboard<br/>Advisor and Pipeline pages]
     G --> ST
 ```
 
@@ -43,7 +49,7 @@ python -m ingestion run             # load new or changed source files, build go
 streamlit run app/app.py            # the dashboard: http://localhost:8501
 ```
 
-In the dashboard, enter your team ID (the number in the address of your team's Points page on the FPL website). The same advice is available in the terminal: `python -m advisor verdict --team-id <your FPL team id>`, with `--details` for the full breakdown.
+In the dashboard, enter your team ID (the number in the address of your team's Points page on the FPL website), or click **Try a sample squad**. The same advice is available in the terminal: `python -m advisor verdict --team-id <your FPL team id>`, with `--details` for the full breakdown.
 
 To run the pipeline on a schedule instead of by hand:
 
@@ -51,9 +57,17 @@ To run the pipeline on a schedule instead of by hand:
 docker compose --profile airflow up -d --build    # first time takes a few minutes
 ```
 
-Then open http://localhost:8080 and switch on `fpl_pipeline`. Every hour it checks whether there's anything to do: a new commit in the source, an FPL deadline less than 3 hours away (deadlines come from the FPL API), or data older than a day. Otherwise it skips.
+Then open http://localhost:8080 (only reachable from this computer) and switch on `fpl_pipeline`. Every hour it checks whether there's anything to do: a new commit in the source, an FPL deadline less than 3 hours away (deadlines come from the FPL API), or data older than a day. Otherwise it skips.
 
-Other commands: `python -m ingestion status` (last runs, and why a failed one failed), `python -m ingestion quarantine` (rejected rows per rule and file, with examples), `python -m ingestion run --full` (reprocess everything), `python -m pytest -q -rs` (tests).
+| Command | What it does |
+|---|---|
+| `python -m ingestion run` | load new or changed source files, build gold with dbt |
+| `python -m ingestion run --full` | reprocess every file (after changing a validation rule) |
+| `python -m ingestion status` | last runs, why a failed one failed, files missing from the source |
+| `python -m ingestion quarantine` | rejected rows per rule and file, with examples |
+| `python -m ingestion confirm-deleted --path "<path>"` | the source really withdrew a file: remove its rows |
+| `python -m advisor verdict --team-id <id>` | the advice in the terminal (`--details` for the breakdown) |
+| `python -m pytest -q -rs` | the tests |
 
 ## Example
 
@@ -69,8 +83,17 @@ RECOMMENDATION FOR THE GW15 DEADLINE
 
 - **Projections** (dbt): recent form per 90 minutes, weighted towards the last few games, adjusted for each opponent's xG and turned into FPL points with the official scoring rules, for the next 3 gameweeks.
 - **Verdict**: a transfer is suggested when it adds at least 1.5 points to your best XI (6 if it costs a −4 hit). Free transfers are worked out from your transfer history.
-- **Data quality**: rows that break a rule go to a quarantine table with the reason; a file that is mostly broken stops the run before anything is saved.
-- **Accuracy**: every projection is saved before the deadline and later compared with the real points and FPL's own forecast (`gold.mart_prediction_accuracy_gw`).
+
+## Data quality and volume
+
+| | |
+|---|---|
+| Volume | 156 source files per season (about 680 players), 8 silver tables, 15 dbt models and 1 seed (the scoring rules) in gold |
+| Validation | a missing column stops the run before anything is saved; a row that breaks a rule goes to quarantine with the reason; a file with more than 5% bad rows (20% for shots) stops the run |
+| Corrections | a corrected file replaces its old rows, including rows the source removed; a file that suddenly loses most of its rows stops the run instead of deleting them; a file gone from the source keeps its rows until you confirm |
+| Recovery | a run that fails anywhere is redone by the next one, even if the source changed back in between |
+| Tests | about 170 pytest tests and 43 dbt checks, run on every push in GitHub Actions with Postgres 16 |
+| Accuracy | each projection is saved before the deadline (`gold.fct_prediction_history`) and compared with the real points and FPL's forecast (`gold.mart_prediction_accuracy_gw`) |
 
 The details are in [docs/how_it_works.md](docs/how_it_works.md), the reasons for the main choices in [docs/design_decisions.md](docs/design_decisions.md), a 10-minute walkthrough in [docs/demo.md](docs/demo.md), and what to do when something goes wrong in the [runbook](docs/runbook.md).
 

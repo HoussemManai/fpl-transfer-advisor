@@ -14,7 +14,7 @@ docker compose up -d
 python -m ingestion run
 ```
 
-Each of the 156 source files is hashed and compared with the last run. Only changed files are copied to raw, validated and loaded, then dbt rebuilds the gold layer and runs its tests. If nothing changed, extract and load are skipped and only dbt runs. The last line should end with `41 passed, 1 warnings, 0 errors` (the warning is the empty Elo column in the source).
+Each of the 156 source files is hashed and compared with the last run. Only changed files are copied to raw, validated and loaded, then dbt rebuilds the gold layer and runs its tests. If nothing changed, extract and load are skipped and only dbt runs. The last line should end with `43 passed, 1 warnings, 0 errors` (the warning is the empty Elo column in the source).
 
 ## 2. See what happened
 
