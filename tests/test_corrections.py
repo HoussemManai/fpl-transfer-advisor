@@ -7,7 +7,8 @@ Cases:
 - a valid shot and a broken copy with the same key -> the valid one is kept, whichever comes first
 - a file that suddenly loses most of its rows, or becomes header-only -> the run stops instead of deleting
   (a broken download?); a future gameweek file that has always been empty is just skipped
-- a full reload removes rows that no current file contains
+- a full reload removes rows loaded before lineage existed, but keeps (and flags) the rows of a file that
+  disappeared from the source, until the deletion is confirmed for that file
 
 The first tests need no database. The others load into Postgres inside a transaction that is rolled back
 at the end (force_rollback), so the real data is untouched. They are skipped without a database (CI starts one).
@@ -188,3 +189,74 @@ def test_a_rejected_file_is_not_marked_pending(db):
     with pytest.raises(ld.ShrunkFile):
         load_version(shots(5), "c2")                                   # rolled back as a whole
     assert ex.pending_paths(conn) == set()
+
+
+# --- a source file disappears --------------------------------------------------------------------
+
+OTHER = "GW98/shots.csv"
+
+
+@pytest.fixture
+def source(db, monkeypatch, tmp_path):
+    """A fake source checkout with two shot files, run through the real extract, load and watermark."""
+    from ingestion import extract as ex
+    from ingestion.config import Settings
+    conn, _, count = db
+
+    class TwoFiles(Settings):
+        def tracked_files(self):
+            return [PATH, OTHER]
+
+    fake = TwoFiles(data_dir=tmp_path / "data")
+    monkeypatch.setattr(ex, "settings", fake)
+    for t in ("meta.pipeline_state", "meta.pending_files", "meta.missing_files"):
+        conn.execute(f"DELETE FROM {t}")             # only the two test files are known (rolled back at the end)
+    src = fake.source_dir / "data" / fake.season
+
+    def write(rel, df):
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(src / rel, index=False)
+
+    def run(commit, full=False):
+        changed, _ = ex.extract(conn, commit, full=full)
+        if changed:
+            ld.load(conn, uuid.uuid4(), ex.raw_commit_dir(commit), [c.path for c in changed], commit, full=full)
+            ex.commit_state(conn, changed, commit)
+        return [c.path for c in changed]
+
+    flagged = lambda: [r[0] for r in conn.execute("SELECT source_path FROM meta.missing_files ORDER BY 1")]
+    other = shots(5).assign(match_id="test-correction-other")
+    write(PATH, shots(10))
+    write(OTHER, other)
+    assert run("c1") == [OTHER, PATH] and count() == 10
+    return conn, ex, count, write, run, flagged, src, other
+
+
+def test_missing_file_keeps_its_rows_on_normal_and_full_runs(source):
+    conn, ex, count, write, run, flagged, src, other = source
+    (src / PATH).unlink()                                               # the file disappears
+    run("c2")
+    assert flagged() == [PATH] and count() == 10                        # flagged, rows kept
+    run("c3", full=True)                                                # --full used to delete them
+    assert flagged() == [PATH] and count() == 10
+    write(PATH, shots(10))                                              # it comes back unchanged
+    assert run("c4") == [] and count() == 10 and flagged() == []        # nothing to do, unflagged
+
+
+def test_confirmed_deletion_then_identical_file_restores_every_row_once(source):
+    conn, ex, count, write, run, flagged, src, other = source
+    with pytest.raises(ld.NotConfirmable):
+        ld.confirm_deleted(conn, PATH)                                  # still in the source: refused
+    (src / PATH).unlink()
+    run("c2")
+    with pytest.raises(ld.NotConfirmable):
+        ld.confirm_deleted(conn, OTHER)                                 # confirmation is per file
+    assert ld.confirm_deleted(conn, PATH) == 10                        # confirmed: rows and hash removed
+    assert count() == 0 and flagged() == [] and PATH not in ex.load_state(conn)
+    write(PATH, shots(10))                                              # the identical file comes back
+    assert run("c5") == [PATH]                                          # seen as new, not as "unchanged"
+    assert count() == 10
+    assert conn.execute("SELECT count(DISTINCT shot_index) FROM silver.shots WHERE match_id = %s",
+                        (MATCH,)).fetchone()[0] == 10                   # every row, exactly once
+    assert conn.execute("SELECT count(*) FROM silver.shots WHERE match_id = 'test-correction-other'"
+                        ).fetchone()[0] == 5                            # the other file is untouched

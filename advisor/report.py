@@ -7,8 +7,11 @@ from .decide import HIT_COST, HIT_MARGIN, MAX_SAVED_TRANSFERS, MIN_GAIN_FREE, UN
 
 
 def summary(d: Decision, next_gw: int, free_transfers: int, chip: str | None,
-            chips_available: dict | None, chip_messages=None, reasons: dict | None = None) -> list:
-    """reasons: incoming player id -> one short 'why' line (where his points come from, next opponents)."""
+            chips_available: dict | None, chip_messages=None, reasons: dict | None = None,
+            captain: str | None = None, vice: str | None = None, captain_with_hit: str | None = None) -> list:
+    """reasons: incoming player id -> one short 'why' line (where his points come from, next opponents).
+    captain / vice: for the squad after the default plan (service.select_plan), as the dashboard shows them;
+    captain_with_hit: the captain if the manager also takes the optional hit, when that is someone else."""
     reasons = reasons or {}
     unlimited = (chip or "").lower() in UNLIMITED_CHIPS     # Wildcard / Free Hit: saved transfers are kept as they are
     lines = [f"RECOMMENDATION FOR THE GW{next_gw} DEADLINE"]
@@ -54,7 +57,10 @@ def summary(d: Decision, next_gw: int, free_transfers: int, chip: str | None,
         lines.append(f"  Transfer:  none. No move gains the {HIT_COST + HIT_MARGIN} points needed "
                      f"to justify a -{HIT_COST} hit.{best}")
 
-    lines.append(f"  Captain:   {d.captain}")
+    line = f"  Captain:   {captain or d.captain}" + (f" (vice {vice})" if vice else "")
+    if captain_with_hit and captain_with_hit != (captain or d.captain):
+        line += f"; {captain_with_hit} if you also take the optional hit"
+    lines.append(line)
     if isinstance(chip_messages, str):
         chip_messages = [chip_messages]
     for i, msg in enumerate(chip_messages or []):      # the chip to play now (if any) comes first

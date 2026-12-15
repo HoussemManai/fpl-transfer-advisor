@@ -119,7 +119,11 @@ def triple_captain_advice(c: pd.DataFrame, squad: list, gws: list) -> ChipAdvice
 
 def free_hit_advice(c: pd.DataFrame, squad: list, gws: list) -> ChipAdvice:
     next_gw = gws[0]
-    playing = {gw: int((c.loc[squad, f"projected_gw_{i}"].fillna(0) > 0.05).sum()) for i, gw in _window(gws)}
+    # a player with no forecast (insufficient history) counts as playing: unknown, not absent
+    unknown = (c.loc[squad, "insufficient_history"].fillna(False).astype(bool) if "insufficient_history" in c
+               else pd.Series(False, index=squad))
+    playing = {gw: int(((c.loc[squad, f"projected_gw_{i}"].fillna(0) > 0.05) | unknown).sum())
+               for i, gw in _window(gws)}
     worst_gw = min(playing, key=playing.get)
     if playing[next_gw] < FH_MIN_PLAYING:
         return ChipAdvice("freehit", True, FREE_HIT_PRIORITY,

@@ -102,6 +102,23 @@ def files_to_process(current: dict, previous: dict, pending: set) -> list:
     return sorted(changed | (pending & set(current)))
 
 
+def flag_missing(conn, current: dict) -> list[str]:
+    """Files the watermark knows but the source no longer has: flag them (meta.missing_files) and warn.
+    Their silver rows are kept, on --full too, until the deletion is confirmed per file. A file that is
+    back is unflagged. Returns the missing paths."""
+    from .load import rows_from_file            # load imports nothing from here; local import keeps it that way
+    missing = sorted(set(load_state(conn)) - set(current))
+    with conn.transaction():
+        conn.execute("DELETE FROM meta.missing_files WHERE NOT (source_path = ANY(%s))", (missing,))
+        for p in missing:
+            n = rows_from_file(conn, p)
+            conn.execute("""INSERT INTO meta.missing_files (source_path, rows_kept) VALUES (%s, %s)
+                            ON CONFLICT (source_path) DO UPDATE SET rows_kept = EXCLUDED.rows_kept""", (p, n))
+            log.warning("%s is missing from the source: its %s silver rows are kept. If the source really "
+                        "withdrew it: python -m ingestion confirm-deleted --path \"%s\"", p, n, p)
+    return missing
+
+
 def extract(conn, commit_sha: str, full: bool = False) -> tuple[list[ChangedFile], int]:
     """Copy new/changed files to the raw layer. Returns (changed files, number of files checked).
     full=True ignores the state and reprocesses every file (backfill after a fix or for a new database)."""
@@ -111,6 +128,7 @@ def extract(conn, commit_sha: str, full: bool = False) -> tuple[list[ChangedFile
         f = season_dir / rel
         if f.exists():
             current[rel] = sha256_of(f)
+    flag_missing(conn, current)
     previous = {} if full else load_state(conn)
     changed_paths = files_to_process(current, previous, pending_paths(conn))
 

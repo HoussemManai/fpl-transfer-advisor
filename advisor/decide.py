@@ -117,13 +117,17 @@ def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int, trie
     """For every squad player, the best affordable replacement (same position, max 3 per club).
     tried: how many of the best candidates (by points) are valued in the squad; None = all of them."""
     team_counts = c.loc[squad, "team"].value_counts()
+    no_forecast = c.insufficient_history.fillna(False).astype(bool) if "insufficient_history" in c else \
+        pd.Series(False, index=c.index)
     base = squad_value(c, squad)
     xi = set(best_xi(c.loc[squad, "projected_points_total"], c.loc[squad, "position"]))
     swaps = []
     for out_id in squad:
+        if no_forecast[out_id]:
+            continue                 # no forecast: unknown, not 0, so we never suggest selling him
         out = c.loc[out_id]
         budget = selling[out_id] + bank
-        pool = c[(c.position == out.position) & (~c.index.isin(squad)) & (c.price_tenths <= budget)]
+        pool = c[(c.position == out.position) & (~c.index.isin(squad)) & (c.price_tenths <= budget) & ~no_forecast]
         # club limit: a player from a club already at 3 is only allowed if the outgoing player is from that club
         # (astype float: with pyarrow strings, mapping an empty pool gives a text column)
         counts_after = pool.team.map(team_counts).astype(float).fillna(0) - (pool.team == out.team).astype(int)

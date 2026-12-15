@@ -6,6 +6,7 @@ Command line entry point.
     python -m ingestion transform    # only rebuild the gold layer with dbt
     python -m ingestion status       # last runs, why a failed stage failed, last successful run
     python -m ingestion quarantine   # rejected rows per rule and file, with examples [--rule R] [--file F] [--examples N]
+    python -m ingestion confirm-deleted --path "<path>"   # the source really withdrew this file: remove its rows
 
 Used by Airflow, one stage per task (each with its own retries):
 
@@ -23,6 +24,7 @@ from datetime import datetime, timezone
 
 import psycopg
 
+from . import load as ld
 from . import schedule
 from . import stages as st
 from .config import settings
@@ -133,6 +135,13 @@ def status(limit: int = 12) -> int:
         q = conn.execute("SELECT count(*) FROM meta.quarantine_records").fetchone()[0]
         print(f"\nlast successful run: {f'{last_ok[0]:%Y-%m-%d %H:%M} UTC, source commit {last_ok[1]}' if last_ok[0] else 'none yet'}")
         print(f"files tracked: {n} · rows in quarantine: {q} (details: python -m ingestion quarantine)")
+        missing = conn.execute("SELECT source_path, rows_kept, first_missing_at FROM meta.missing_files "
+                               "ORDER BY 1").fetchall()
+        if missing:
+            print("\nfiles missing from the source (rows kept until you confirm the deletion):")
+            for p, n, since in missing:
+                print(f"  {p}: {n} rows kept, missing since {since:%Y-%m-%d %H:%M} UTC")
+            print('  if the source really withdrew one: python -m ingestion confirm-deleted --path "<path>"')
     return 0
 
 
@@ -173,15 +182,36 @@ def quarantine_report(rule: str | None = None, file: str | None = None, examples
     return 0
 
 
+def confirm_deleted(path: str | None) -> int:
+    """Remove the silver rows of one file the source withdrew. The exact path is the confirmation."""
+    if not path:
+        print('confirm-deleted needs the exact file path: --path "<path>" (see python -m ingestion status)',
+              file=sys.stderr)
+        return 2
+    if (settings.source_dir / "data" / settings.season / path).exists():
+        print(f"{path} is still in the source checkout: not deleting anything", file=sys.stderr)
+        return 2
+    with connect() as conn:
+        try:
+            removed = ld.confirm_deleted(conn, path)
+        except ld.NotConfirmable as err:
+            print(err, file=sys.stderr)
+            return 2
+    print(f"{path}: {removed} rows removed from silver. Rebuild gold with: python -m ingestion transform")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="python -m ingestion")
     ap.add_argument("command", nargs="?", default="run",
-                    choices=["run", "status", "quarantine", "transform", "should-run", "extract", "load", "commit"])
+                    choices=["run", "status", "quarantine", "transform", "should-run", "extract", "load", "commit",
+                             "confirm-deleted"])
     ap.add_argument("--run-id", help="the run id from should-run (Airflow)")
     ap.add_argument("--full", action="store_true", help="reprocess every file")
     ap.add_argument("--force", action="store_true", help="should-run: run even if the data is up to date")
     ap.add_argument("--rule", help="quarantine: only this rule, e.g. 'shot without player'")
     ap.add_argument("--file", help="quarantine: only files whose path contains this, e.g. GW14")
+    ap.add_argument("--path", help="confirm-deleted: the exact path of the file the source withdrew")
     ap.add_argument("--examples", type=int, default=5, help="quarantine: how many example rows to show")
     a = ap.parse_args()
     if a.command == "run":
@@ -193,6 +223,8 @@ def main() -> int:
             print("--examples must be zero or greater", file=sys.stderr)
             return 2
         return quarantine_report(a.rule, a.file, a.examples)
+    if a.command == "confirm-deleted":
+        return confirm_deleted(a.path)
     if a.command == "should-run":
         return should_run(a.force)
     if a.command == "transform" and not a.run_id:

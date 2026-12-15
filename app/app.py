@@ -28,7 +28,8 @@ import streamlit as st  # noqa: E402
 import pipeline_data as pdata  # noqa: E402
 from advisor.chips import CHIP_NAMES  # noqa: E402
 from advisor.decide import HIT_COST, HIT_MARGIN, MAX_SAVED_TRANSFERS, MIN_GAIN_FREE, UNLIMITED_CHIPS  # noqa: E402
-from advisor.service import ALL_ROUTES, advise, load_routes, sample_squad, select_plan  # noqa: E402
+from advisor.service import (ALL_ROUTES, INSUFFICIENT_HISTORY, advise, load_routes, sample_squad,  # noqa: E402
+                             select_plan)
 from ingestion.db import connect, db_down_message  # noqa: E402
 
 OURS, FPL = "#257de0", "#f47230"                    # validated categorical pair (slots 1 and 2)
@@ -116,6 +117,7 @@ def advisor_page():
 def show_advice(r):
     d, by_id, next_gw = r.decision, r.candidates_by_id, r.gws[0]
     name = lambda pid: by_id.loc[pid, "web_name"]
+    pts = lambda v: INSUFFICIENT_HISTORY if pd.isna(v) else f"{v:.1f} pts"     # no forecast: unknown, not 0
 
     # data freshness and the deadline first: the advice is only as good as the data behind it
     for line in r.timing_messages:
@@ -156,6 +158,10 @@ def show_advice(r):
         st.info(f"**Roll your transfer.** You'll have {min(r.free_transfers + 1, MAX_SAVED_TRANSFERS)} next week.")
     else:
         st.info("**Keep your team.** No move is worth it this week.")
+
+    if r.no_forecast:
+        st.caption(f"{', '.join(name(p) for p in r.no_forecast)}: {INSUFFICIENT_HISTORY.lower()} (no match in the "
+                   "data yet). Kept in your squad and not judged: never suggested as a sale or as captain.")
 
     m = st.columns(4)
     m[0].metric("Free transfers", r.free_transfers, help=r.free_transfers_source)
@@ -219,8 +225,8 @@ def show_advice(r):
         cols = st.columns(5)
         for col, (pid, p) in zip(cols, players.iterrows()):
             mark = " (C)" if p.web_name == plan.captain else " (V)" if p.web_name == plan.vice_captain else ""
-            col.markdown(f"**{p.web_name}{mark}**  \n{p.team} · {p.projected_gw_1:.1f} pts")
-    bench = " · ".join(f"{i + 1}. {name(pid)} ({by_id.loc[pid, 'projected_gw_1']:.1f})"
+            col.markdown(f"**{p.web_name}{mark}**  \n{p.team} · {pts(p.projected_gw_1)}")
+    bench = " · ".join(f"{i + 1}. {name(pid)} ({pts(by_id.loc[pid, 'projected_gw_1']).removesuffix(' pts')})"
                        for i, pid in enumerate(plan.bench))
     st.markdown(f"**Bench:** {bench}")
     if r.chosen_chip == "bboost":
@@ -230,7 +236,8 @@ def show_advice(r):
     with st.expander("Your squad, the best move in each position, and the bench projection"):
         sq = by_id.loc[r.ids].assign(sell=[money(r.selling[p]) for p in r.ids],
                                      in_xi=[p in d.xi_before for p in r.ids])
-        sq = (sq.assign(pos=sq.position.map(POS_SHORT), order=sq.position.map(POS_ORDER), news=sq.news.fillna(""))
+        news = sq.news.fillna("").where(sq.projected_points_total.notna(), INSUFFICIENT_HISTORY)
+        sq = (sq.assign(pos=sq.position.map(POS_SHORT), order=sq.position.map(POS_ORDER), news=news)
               .sort_values(["order", "projected_points_total"], ascending=[True, False]))
         st.dataframe(sq[["pos", "web_name", "team", "price", "sell", "projected_points_total", "projected_gw_1",
                          "projected_gw_2", "projected_gw_3", "points_last_3", "in_xi", "status", "news"]]

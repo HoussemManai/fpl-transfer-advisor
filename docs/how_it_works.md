@@ -4,7 +4,7 @@ The details behind the [README](../README.md): what each pipeline stage does, th
 
 ## The pipeline, stage by stage
 
-1. **Extract.** Updates a local Git checkout of the source (2026-27 season only), hashes every tracked file and compares the hashes with `meta.pipeline_state`. Only new or changed files are copied, unchanged, into `data/raw/season=2026-2027/commit=<sha>/`, with a `_manifest.json`. No changes: the run is logged as `skipped`.
+1. **Extract.** Updates a local Git checkout of the source (2026-27 season only), hashes every tracked file and compares the hashes with `meta.pipeline_state`. Only new or changed files are copied, unchanged, into `data/raw/season=2026-2027/commit=<sha>/`, with a `_manifest.json`. No changes: the run is logged as `skipped`. A file the watermark knows but the source no longer has is flagged in `meta.missing_files` with a warning; its silver rows stay until the deletion is confirmed for that file (`confirm-deleted`, see the runbook).
 2. **Validate and load.** Each changed file is checked against the rules in `ingestion/validate.py`:
    - a missing column stops the run before anything is written;
    - a row that breaks a rule goes to `meta.quarantine_records` with the rule it failed, and the rest continues;
@@ -22,7 +22,7 @@ To investigate:
 - `python -m ingestion quarantine` shows the rejected rows per rule and per file, with example rows as they were in the source. Filter with `--rule "shot without player"`, `--file GW14` or `--examples 20`.
 - If Postgres isn't running, every command says so in one line (exit code 2) instead of a traceback.
 
-The bookkeeping tables are created on the first database start by `sql/init/01_schemas.sql`: `meta.pipeline_state` (the file hashes), `meta.pending_files` (loaded but not yet confirmed), `meta.pipeline_run_log` and `meta.quarantine_records`.
+The bookkeeping tables are created on the first database start by `sql/init/01_schemas.sql`: `meta.pipeline_state` (the file hashes), `meta.pending_files` (loaded but not yet confirmed), `meta.missing_files` (files gone from the source whose rows are kept), `meta.pipeline_run_log` and `meta.quarantine_records`.
 
 ## The silver and meta tables (Postgres)
 

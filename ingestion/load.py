@@ -12,7 +12,9 @@ Load stage: raw files of this run -> validation -> clean (silver) tables.
   each file. A file that suddenly lost more than half its rows, or became empty, stops the run instead
   (ShrunkFile): the last good data stays and the watermark doesn't move, so the next run checks it again.
   A future gameweek file that has always been empty is simply skipped.
-- A full reload (--full) reads every file, so it also removes rows no current file contains.
+- A full reload (--full) reads every file, so it also removes rows that have no source file at all (loaded
+  before lineage existed). Rows of a file that disappeared from the source are kept and flagged
+  (meta.missing_files) until the deletion is confirmed for that file: confirm_deleted.
 """
 import hashlib
 import json
@@ -105,14 +107,47 @@ def sync_file(conn, table: str, key: list, path: str, good: pd.DataFrame, rows_i
 
 
 def prune_unseen(conn, tables_and_paths: dict) -> int:
-    """Full reload only: every file was just read, so a row no file claims (loaded before lineage existed,
-    or from a file the source deleted) is no longer in the source. Deleted."""
+    """Full reload only: removes rows loaded before lineage existed (no source file), which no file can
+    correct any more. Rows of a file that is missing from the source are NOT removed: a missing file is more
+    often a broken checkout or a renamed folder than a real withdrawal. They stay, flagged in
+    meta.missing_files, until confirm_deleted is run for that file."""
     removed = 0
     for table, paths in tables_and_paths.items():
         with conn.transaction():
-            cur = conn.execute(f"DELETE FROM {table} WHERE source_file IS NULL OR NOT (source_file = ANY(%s))",
-                               (list(paths),))
+            cur = conn.execute(f"DELETE FROM {table} WHERE source_file IS NULL")
             removed += cur.rowcount or 0
+            kept = conn.execute(f"""SELECT source_file, count(*) FROM {table}
+                                    WHERE NOT (source_file = ANY(%s)) GROUP BY 1""", (list(paths),)).fetchall()
+        for path, n in kept:
+            log.warning("%s: %s rows kept in %s although the file wasn't read (missing from the source?)",
+                        path, n, table)
+    return removed
+
+
+def rows_from_file(conn, path: str) -> int:
+    """How many silver rows came from this source file (all silver tables)."""
+    return sum(conn.execute(f"SELECT count(*) FROM {t} WHERE source_file = %s", (path,)).fetchone()[0]
+               for t in sorted({s.table for s in SPECS.values()}))
+
+
+class NotConfirmable(Exception):
+    """confirm_deleted was asked for a file that isn't flagged as missing."""
+
+
+def confirm_deleted(conn, path: str) -> int:
+    """The source really withdrew this file: remove its silver rows and forget its hash, all in one transaction.
+    Only for a file flagged in meta.missing_files (the last extract didn't find it). Forgetting the hash means
+    that if the identical file comes back, the next run sees it as new and loads its rows again."""
+    if not conn.execute("SELECT 1 FROM meta.missing_files WHERE source_path = %s", (path,)).fetchone():
+        raise NotConfirmable(f"{path} is not flagged as missing; only a file the last run couldn't find "
+                             f"can be confirmed as deleted (see: python -m ingestion status)")
+    removed = 0
+    with conn.transaction():
+        for t in sorted({s.table for s in SPECS.values()}):
+            removed += conn.execute(f"DELETE FROM {t} WHERE source_file = %s", (path,)).rowcount or 0
+        for meta_table in ("meta.pipeline_state", "meta.pending_files", "meta.missing_files"):
+            conn.execute(f"DELETE FROM {meta_table} WHERE source_path = %s", (path,))
+    log.info("%s: deletion confirmed, %s silver rows removed", path, removed)
     return removed
 
 

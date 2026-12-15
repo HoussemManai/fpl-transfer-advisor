@@ -35,6 +35,7 @@ A failed run never moves the watermark, so the next run (hourly in Airflow, or b
 ## Safe operations
 
 - **Rerun anything:** `python -m ingestion run`. Loads are upserts and every stage is safe to repeat, so a rerun never duplicates data.
-- **Reprocess every file:** `python -m ingestion run --full`, after changing validation rules or the silver schema. It also removes silver rows that no current source file contains, so if a source file has disappeared, check whether that is on purpose first: a run with `--full` would delete its rows.
+- **Reprocess every file:** `python -m ingestion run --full`, after changing validation rules or the silver schema. It also removes rows loaded before lineage existed. Rows of a file that disappeared from the source are kept (see below).
+- **A source file disappeared:** every run logs a warning and `python -m ingestion status` lists it under "files missing from the source", with the rows kept. Normal and `--full` runs both keep its rows. If the source really withdrew it (check the source repo first), confirm that one file: `python -m ingestion confirm-deleted --path "<path as listed>"`, then `python -m ingestion transform`. That removes its rows and forgets its hash, so if the same file comes back later, the next run loads it again.
 - **Rebuild gold only:** `python -m ingestion transform`.
 - **Never run `dbt build --full-refresh` on the live database.** `gold.fct_prediction_history` is incremental: it keeps the projection saved before each deadline, and the accuracy check is built on it. A full refresh would rebuild it from today's data only, and the saved history could not be recreated.

@@ -16,11 +16,13 @@ Streamlit app calls too, so both always give the same answer.
 import argparse
 import sys
 
+import pandas as pd
+
 from .chips import CHIP_NAMES
 from .decide import HIT_COST, HIT_MARGIN, MIN_GAIN_FREE
 from .report import summary
 from .selling import to_tenths
-from .service import advise
+from .service import INSUFFICIENT_HISTORY, advise, select_plan
 
 POS_SHORT = {"Goalkeeper": "GK", "Defender": "DEF", "Midfielder": "MID", "Forward": "FWD"}
 POS_ORDER = {"Goalkeeper": 0, "Defender": 1, "Midfielder": 2, "Forward": 3}
@@ -41,6 +43,10 @@ def print_details(d, by_id, ids, selling, gws, bench_by_gw) -> None:
         if r.losing_minutes:
             flags.append("losing minutes")
         role = "     " if pid in d.xi_before else "bench"
+        if pd.isna(r.projected_points_total):                 # no forecast: unknown, not 0
+            print(f"  {POS_SHORT[r.position]:<3}  {r.web_name:<16} {r.team:<4} {m(selling[pid]):>7} sell"
+                  f"   {INSUFFICIENT_HISTORY}")
+            continue
         print(f"  {POS_SHORT[r.position]:<3}  {r.web_name:<16} {r.team:<4} {m(selling[pid]):>7} sell"
               f"   {r.projected_points_total:5.1f} pts  {role}   last 3 GWs: {int(r.points_last_3):>2} pts"
               + (f"   ⚠ {'; '.join(flags)}" if flags else ""))
@@ -101,9 +107,15 @@ def main() -> int:
     for line in r.timing_messages:
         print(f"  {line}")
     print()
+    plan = select_plan(r)                                   # the default plan: the same as the dashboard shows
+    with_hit = select_plan(r, include_hit=True) if len(plan.swaps) < len(r.decision.swaps) else None
     for line in summary(r.decision, r.gws[0], r.free_transfers, r.chosen_chip, r.chips_available,
-                        r.chip_messages, r.reasons):
+                        plan.chip_messages, r.reasons, captain=plan.captain, vice=plan.vice_captain,
+                        captain_with_hit=with_hit.captain if with_hit else None):
         print(line)
+    for pid in r.no_forecast:
+        print(f"  Note:      {r.candidates_by_id.loc[pid, 'web_name']}: {INSUFFICIENT_HISTORY.lower()} (no match in "
+              f"the data yet), kept in your squad and not judged")
     if a.details:
         print_details(r.decision, r.candidates_by_id, r.ids, r.selling, r.gws, r.bench_by_gw)
     else:

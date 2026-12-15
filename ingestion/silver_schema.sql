@@ -75,6 +75,14 @@ ALTER TABLE meta.quarantine_records ADD COLUMN IF NOT EXISTS row_hash TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_quarantine_row
     ON meta.quarantine_records (source_file, failed_rule, row_hash);
 
+-- Files the watermark knows that are gone from the source. Their silver rows are kept (on --full too) until
+-- someone confirms the deletion for that one file: python -m ingestion confirm-deleted --path "<path>"
+CREATE TABLE IF NOT EXISTS meta.missing_files (
+    source_path      TEXT PRIMARY KEY,
+    first_missing_at TIMESTAMPTZ DEFAULT now(),
+    rows_kept        INTEGER
+);
+
 -- Files written to silver by a run whose watermark wasn't saved yet. The next run reprocesses them whatever
 -- their hash: if the source reverted a file to the version the watermark already knows, the hash alone would
 -- say "unchanged" and silver would keep the values of the failed run.

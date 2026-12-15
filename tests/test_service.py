@@ -46,6 +46,19 @@ def offline(monkeypatch):
     def no_network(team_id):
         raise AssertionError("the FPL API must not be called for a manual squad")
     monkeypatch.setattr(service, "fetch_squad", no_network)
+    monkeypatch.setattr(service, "load_catalogue", catalogue)
+
+
+NEWBIE = 201                                  # a midfielder FPL lists but who has no match in the data yet
+
+
+def catalogue(ids):
+    """The player catalogue (gold.dim_player + latest price): knows NEWBIE, not 999."""
+    rows = [dict(player_id=NEWBIE, web_name="Newbie", position="Midfielder", team="CNEW", price=4.5,
+                 price_change_since_start=0.0, status="a", news=None)]
+    return pd.DataFrame([r for r in rows if r["player_id"] in ids],
+                        columns=["player_id", "web_name", "position", "team", "price", "price_change_since_start",
+                                 "status", "news"])
 
 
 def test_manual_squad_gets_a_transfer_with_its_reason():
@@ -181,3 +194,86 @@ def test_chips_follow_the_plan_shown_and_never_name_a_player_not_owned(monkeypat
     assert any(f"Triple Captain this week on P{STAR}" in m for m in both.chip_messages)
     # the bench projection is worked out on each plan's own 15 players
     assert set(free.bench_by_gw) == set(both.bench_by_gw)
+
+
+# --- a squad player with no forecast (a new signing with no matches yet) -------------------------
+
+def squad_with_newbie():
+    return [NEWBIE if p == 8 else p for p in SQUAD]               # replaces a midfielder
+
+
+def with_spare_midfielder():
+    """A midfielder worth 9: not an upgrade on any squad midfielder (10), but 9 more than a 0 would be."""
+    return pd.concat([candidates(), pd.DataFrame([dict(player(105, "Midfielder", "XSP", total=9.0), price=4.5)])], ignore_index=True)
+
+
+@pytest.mark.parametrize("free_transfers", [0, 1, 2])
+def test_a_player_without_history_is_kept_labelled_and_never_sold(monkeypatch, free_transfers):
+    monkeypatch.setattr(service, "load_candidates", with_spare_midfielder)
+    ids = squad_with_newbie()
+    r = service.advise(squad_ids=ids, free_transfers=free_transfers, now=NOW)     # used to fail
+    assert r.no_forecast == [NEWBIE]
+    assert sorted(r.ids) == sorted(ids) and NEWBIE in r.squad_after              # all 15 kept
+    assert all(s.out_id != NEWBIE for s in r.decision.swaps)                     # unknown, so never sold
+    assert all(s.out_id != NEWBIE for s in r.decision.best_per_position.values() if s)
+    assert r.captain != "Newbie" and r.vice_captain != "Newbie"
+    assert set(r.lineup_xi) | set(r.lineup_bench) == set(r.squad_after)
+    assert pd.isna(r.candidates_by_id.loc[NEWBIE, "projected_points_total"])    # unknown, not 0
+    assert any(service.INSUFFICIENT_HISTORY.lower() in m and "Newbie" in m for m in r.chip_messages)
+    assert NEWBIE not in r.candidates_by_id[~r.candidates_by_id.insufficient_history].index
+
+
+def test_advice_still_works_for_the_rest_of_the_squad():
+    r = service.advise(squad_ids=squad_with_newbie(), free_transfers=1, now=NOW)
+    assert r.decision.verdict == "TRANSFER" and r.decision.swaps[0].in_id == STAR  # same move as without him
+
+
+def test_unknown_ids_are_still_an_error_next_to_a_player_without_history():
+    with pytest.raises(ValueError, match=r"unknown player ids: \[999\]"):
+        service.advise(squad_ids=squad_with_newbie()[:-1] + [999], now=NOW)
+
+
+# --- the command line shows the same captain as the dashboard ------------------------------------
+
+def run_cli(monkeypatch, capsys, *args):
+    import sys
+    from advisor import __main__ as cli
+    monkeypatch.setattr(sys, "argv", ["python -m advisor", "verdict", *args])
+    assert cli.main() == 0
+    return capsys.readouterr().out
+
+
+def captain_line(out):
+    return next(line for line in out.splitlines() if line.strip().startswith("Captain:"))
+
+
+def test_cli_captain_belongs_to_the_default_squad_not_the_optional_hit(monkeypatch, capsys):
+    monkeypatch.setattr(service, "load_candidates", hit_player_is_the_big_captain)
+    out = run_cli(monkeypatch, capsys, "--squad", ",".join(map(str, SQUAD)), "--free-transfers", "1")
+    r = service.advise(squad_ids=SQUAD, free_transfers=1, now=NOW)
+    free = service.select_plan(r)
+    assert [s.cost for s in r.decision.swaps] == [0, 4]
+    assert r.decision.captain == f"P{STAR}"                     # the optional signing has the most GW15 points...
+    line = captain_line(out)
+    assert line.split()[1] == free.captain != f"P{STAR}"         # ...but the default captain is someone you own
+    assert free.captain in set(r.candidates_by_id.loc[free.squad, "web_name"])
+    assert f"vice {free.vice_captain}" in line
+    assert f"P{STAR} if you also take the optional hit" in line  # the hit's captain, clearly as the option
+    assert r.captain == free.captain                             # advise() and the dashboard agree
+
+
+def test_cli_captain_when_the_hit_is_the_only_move(monkeypatch, capsys):
+    monkeypatch.setattr(service, "load_candidates", hit_player_is_the_big_captain)
+    out = run_cli(monkeypatch, capsys, "--squad", ",".join(map(str, SQUAD)), "--free-transfers", "0")
+    r = service.advise(squad_ids=SQUAD, free_transfers=0, now=NOW)
+    plan = service.select_plan(r)
+    assert plan.swaps and all(s.cost == 4 for s in plan.swaps)   # the hit is the plan
+    line = captain_line(out)
+    assert line.split()[1] == plan.captain
+    assert plan.captain in set(r.candidates_by_id.loc[plan.squad, "web_name"])
+    assert "optional hit" not in line
+
+
+def test_cli_shows_a_player_without_history(monkeypatch, capsys):
+    out = run_cli(monkeypatch, capsys, "--squad", ",".join(map(str, squad_with_newbie())), "--details")
+    assert "Newbie" in out and "Insufficient history" in out and "insufficient history" in out

@@ -10,6 +10,10 @@ Order of the checks:
   5. data freshness, fixtures and the "why" of each incoming player
 
 Invalid input raises ValueError with a message meant for the user (no argparse, no printing here).
+
+A squad player FPL knows but who has no forecast yet (a new signing with no matches in the data) is kept:
+he is labelled "Insufficient history", never suggested as a sale (we can't judge him), never captain, and
+counts as 0 in the lineup and Bench Boost sums (said in the chip advice). Ids FPL doesn't know are an error.
 """
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -55,6 +59,10 @@ class AdviceResult:
     lineup_xi: list = field(default_factory=list)     # best XI for the next gameweek (on its own projection)
     lineup_bench: list = field(default_factory=list)  # goalkeeper first, then outfield by projected points
     vice_captain: str | None = None
+    captain: str | None = None                        # on squad_after: the default plan, as the dashboard shows
+    no_forecast: list = field(default_factory=list)   # squad players with insufficient history (no projection)
+
+INSUFFICIENT_HISTORY = "Insufficient history"
 
 
 def default_swaps(d: Decision) -> list:
@@ -85,6 +93,11 @@ class Plan:
     bench_by_gw: dict
 
 
+def captain_of(by_id: pd.DataFrame, squad: list) -> str:
+    """The squad player with the most projected points in the next gameweek (no forecast = never captain)."""
+    return by_id.loc[by_id.loc[squad, "projected_gw_1"].astype(float).idxmax(), "web_name"]
+
+
 def select_plan(r: "AdviceResult", include_hit: bool = False) -> Plan:
     """The free-transfer plan by default; with include_hit, plus the optional -4 hit.
     With no free move at all (0 free transfers), the hit is the plan. Captain and lineup are worked out
@@ -93,7 +106,7 @@ def select_plan(r: "AdviceResult", include_hit: bool = False) -> Plan:
     squad = apply_swaps(r.ids, chosen)
     bank = r.bank_tenths + sum(s.sell_tenths - s.in_price_tenths for s in chosen)
     by_id = r.candidates_by_id
-    captain = by_id.loc[by_id.loc[squad, "projected_gw_1"].idxmax(), "web_name"]
+    captain = captain_of(by_id, squad)
     xi, bench, vice = next_gw_lineup(by_id, squad, captain)
     if chosen == default_swaps(r.decision):            # the default plan: chips were worked out in advise()
         messages, bench_by_gw = r.chip_messages, r.bench_by_gw
@@ -152,6 +165,41 @@ def load_candidates() -> pd.DataFrame:
     return df
 
 
+def load_catalogue(player_ids: list) -> pd.DataFrame:
+    """Players FPL knows (gold.dim_player) with their latest price and status: used for squad players who have
+    no row in the candidates because they have no forecast yet."""
+    with connect() as conn:
+        cur = conn.execute(
+            """select d.player_id, d.web_name, d.position, d.team, l.now_cost as price,
+                      l.cost_change_start / 10.0 as price_change_since_start, l.status, l.news
+               from gold.dim_player d
+               left join lateral (select now_cost, cost_change_start, status, news from gold.fct_player_gameweek f
+                                  where f.player_id = d.player_id order by gw desc limit 1) l on true
+               where d.player_id = any(%s)""", (list(player_ids),))
+        df = pd.DataFrame(cur.fetchall(), columns=[d.name for d in cur.description])
+    for col in ("price", "price_change_since_start"):
+        df[col] = df[col].astype(float)
+    return df
+
+
+def add_no_forecast_players(cands: pd.DataFrame, ids: list) -> tuple[pd.DataFrame, list]:
+    """Squad players missing from the candidates: from the player catalogue, with no projection (unknown, not 0).
+    Raises ValueError for ids FPL doesn't know. Returns (candidates with them added, their ids)."""
+    missing = [pid for pid in ids if pid not in set(cands.player_id)]
+    if not missing:
+        return cands.assign(insufficient_history=False), []
+    known = load_catalogue(missing)
+    unknown = [pid for pid in missing if pid not in set(known.player_id)]
+    if unknown:
+        raise ValueError(f"unknown player ids: {unknown}")
+    no_price = known[known.price.isna()].web_name.tolist()
+    if no_price:
+        raise ValueError(f"no price yet for {', '.join(no_price)}: try again after the next data refresh")
+    known = known.assign(insufficient_history=True, losing_minutes=False)
+    out = pd.concat([cands.assign(insufficient_history=False), known], ignore_index=True)
+    return out, missing
+
+
 def load_fixtures(gws: list) -> dict:
     """(team, gameweek) -> opponents like 'ARS (H)', from the gold fixture ticker."""
     with connect() as conn:
@@ -188,6 +236,17 @@ def why_line(r, gws: list, fixtures: dict) -> str:
 def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, chosen, available, gws, swaps):
     """Advice for every chip still available, on squad_after (the squad after exactly `swaps`).
     Returns (messages in display order, bench points per gameweek)."""
+    messages, bench = _chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, chosen,
+                                 available, gws, swaps)
+    if "insufficient_history" in by_id:
+        unknown = [by_id.loc[p, "web_name"] for p in squad_after if bool(by_id.loc[p, "insufficient_history"])]
+        if unknown:
+            messages = messages + [f"{', '.join(unknown)}: {INSUFFICIENT_HISTORY.lower()}, so counted as 0 in the "
+                                   f"bench and captain sums above (he may well play: check his news)."]
+    return messages, bench
+
+
+def _chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, chosen, available, gws, swaps):
     next_gw = gws[0]
     bb = bench_boost_advice(by_id, squad_after, gws, available["bboost"])
     if chosen:                                   # a chip is played this week: say what it does, nothing else
@@ -230,9 +289,7 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
         raise ValueError("give a team id or a squad of 15 player ids")
 
     cands = load_candidates()
-    by_id = cands.set_index("player_id")
-    start_price = {pid: to_tenths(r.price - r.price_change_since_start) for pid, r in by_id.iterrows()}
-    gws = [int(by_id[f"gw_{i}"].dropna().iloc[0]) for i in (1, 2, 3)]
+    gws = [int(cands[f"gw_{i}"].dropna().iloc[0]) for i in (1, 2, 3)]
 
     # 1. squad and chips
     if team_id:
@@ -263,10 +320,10 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
     if chip and chips is not None and not chips[chip]:
         raise ValueError(f"you have already played {CHIP_NAMES[chip]} in this half of the season")
 
-    # 3. selling prices and the transfer decision
-    missing = [pid for pid in ids if pid not in by_id.index]
-    if missing:
-        raise ValueError(f"unknown player ids: {missing}")
+    # 3. selling prices and the transfer decision (players with no forecast are added from the catalogue)
+    cands, no_forecast = add_no_forecast_players(cands, ids)
+    by_id = cands.set_index("player_id")
+    start_price = {pid: to_tenths(r.price - r.price_change_since_start) for pid, r in by_id.loc[ids].iterrows()}
     paid = {pid: paid.get(pid, start_price[pid]) for pid in ids}
     selling = {pid: selling_price(paid[pid], to_tenths(by_id.loc[pid, "price"])) for pid in ids}
     d = decide(cands, ids, selling, bank, free_transfers, chip)      # raises ValueError for an invalid squad
@@ -285,11 +342,13 @@ def advise(team_id: int | None = None, squad_ids: list | None = None, bank_tenth
     fixtures = load_fixtures(gws)
     reasons = {s.in_id: why_line(by_id.loc[s.in_id], gws, fixtures) for s in d.swaps}
 
-    xi, bench, vice = next_gw_lineup(by_id, squad_after, d.captain)
+    captain = captain_of(by_id, squad_after)            # the default plan's captain (d.captain counts the hit too)
+    xi, bench, vice = next_gw_lineup(by_id, squad_after, captain)
     return AdviceResult(source=source, gws=gws, ids=ids, bank_tenths=bank, free_transfers=free_transfers,
                         free_transfers_source=ft_source,
                         chosen_chip=chip, selling=selling, decision=d, chips_available=chips,
                         chip_messages=chip_messages, bench_by_gw=bench_by_gw, timing=timing,
                         timing_messages=messages(timing, now, projected_from_gw=gws[0]),
                         fixtures=fixtures, reasons=reasons, candidates_by_id=by_id,
-                        squad_after=squad_after, lineup_xi=xi, lineup_bench=bench, vice_captain=vice)
+                        squad_after=squad_after, lineup_xi=xi, lineup_bench=bench, vice_captain=vice,
+                        captain=captain, no_forecast=no_forecast)

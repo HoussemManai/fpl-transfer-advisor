@@ -33,6 +33,14 @@ CREATE TABLE IF NOT EXISTS meta.pipeline_run_log (
 );
 
 -- Rows that failed validation, kept for investigation instead of entering the clean layer.
+-- Files the watermark knows that are gone from the source. Their silver rows are kept (on --full too) until
+-- someone confirms the deletion for that one file: python -m ingestion confirm-deleted --path "<path>"
+CREATE TABLE IF NOT EXISTS meta.missing_files (
+    source_path      TEXT PRIMARY KEY,
+    first_missing_at TIMESTAMPTZ DEFAULT now(),
+    rows_kept        INTEGER
+);
+
 -- files written to silver whose watermark isn't saved yet: reprocessed by the next run (see extract.py)
 CREATE TABLE IF NOT EXISTS meta.pending_files (
     source_path TEXT PRIMARY KEY,
