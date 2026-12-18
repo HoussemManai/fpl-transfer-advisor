@@ -19,7 +19,7 @@ Each source file type has its own rules in `ingestion/validate.py` (the `SPECS` 
 
 ### What is actually in quarantine right now?
 
-Only one rule has fired so far: **"shot without player"**, 441 rows after GW14 (11.4% of all shots). These are shots where the source gives no player id and no player name. The rest of the shot is there (minute, xG, outcome, match). It isn't a mismatch with a known player; the whole row simply has nobody attached.
+Only one rule has fired so far: **"shot without player"**, 473 rows after GW15 (11.4% of all shots). These are shots where the source gives no player id and no player name. The rest of the shot is there (minute, xG, outcome, match). It isn't a mismatch with a known player; the whole row simply has nobody attached.
 
 ### What happens to quarantined rows afterwards?
 
@@ -33,7 +33,7 @@ Corrections go the other way too, and silver has to follow them. Every silver ro
 
 Duplicates are only looked for among rows that passed every other rule. So if a file holds a valid shot and a broken copy with the same key, the valid one is kept and the copy is quarantined, whichever comes first.
 
-Two safety rules. A revised file that lost more than half of its rows, or that became header-only after having rows, stops the run (`ShrunkFile`) instead of deleting, because a truncated download is more likely than the source withdrawing half a gameweek. The last good data stays in silver, the watermark doesn't move, and the run is red in Airflow until the source is fixed. A future gameweek file that has always been empty is simply skipped. And rows no current file contains (from a file the source deleted, or loaded before lineage existed) are only removed by a full reload (`--full`), when every file has just been read. `tests/test_corrections.py` covers each case against a real Postgres, also in CI.
+Two safety rules. A revised file that lost more than half of its rows, or that became header-only after having rows, stops the run (`ShrunkFile`) instead of deleting, because a truncated download is more likely than the source withdrawing half a gameweek. The last good data stays in silver, the watermark doesn't move, and the run is red in Airflow until the source is fixed. A future gameweek file that has always been empty is simply skipped. Rows loaded before lineage existed (no source file) are removed by a full reload (`--full`). Rows of a file the source deleted are kept, flagged in `meta.missing_files`, on a normal run and on `--full` alike, until `python -m ingestion confirm-deleted --path "<path>"` is run for that file. `tests/test_corrections.py` covers each case against a real Postgres, also in CI.
 
 ### Do these rows matter for the predictions?
 

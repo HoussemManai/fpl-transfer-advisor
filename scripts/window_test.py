@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 BASE = sys.argv[1]
-GOAL = {"Goalkeeper": 6, "Defender": 6, "Midfielder": 5, "Forward": 4}
+GOAL = {"Goalkeeper": 10, "Defender": 6, "Midfielder": 5, "Forward": 4}
 CS = {"Goalkeeper": 4, "Defender": 4, "Midfielder": 1, "Forward": 0}
 DC_T = {"Defender": 10, "Midfielder": 12, "Forward": 12}
 players = pd.read_csv(f"{BASE}/players.csv")[["player_id", "position"]].set_index("player_id")
