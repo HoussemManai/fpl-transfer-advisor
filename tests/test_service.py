@@ -70,7 +70,7 @@ def test_manual_squad_gets_a_transfer_with_its_reason():
     assert r.decision.swaps[0].in_id == STAR
     assert r.gws == [15, 16, 17] and r.bank_tenths == 15
     assert r.chips_available is None                          # unknown for a manual squad
-    assert "ARS (H)" in r.reasons[STAR]
+    assert "ARS (H) 4.7" in r.reasons[STAR]                  # the opponent, home or away, and that week's points
     assert any("GW15" in line for line in r.timing_messages)
     assert r.selling[1] == 50                                 # no price change: sells for what it cost
 
@@ -176,7 +176,9 @@ def hit_player_is_the_big_captain():
     """The optional hit brings in a forward with a huge GW15 (12 points): Triple Captain material."""
     rows = two_good_buys()
     star = rows.player_id == STAR
-    return rows.assign(projected_gw_1=rows.projected_gw_1.where(~star, 12.0),
+    return rows.assign(projected_gw_1=rows.projected_gw_1.where(~star, 12.0),    # 12 + 3 + 3 = 18
+                       projected_gw_2=rows.projected_gw_2.where(~star, 3.0),
+                       projected_gw_3=rows.projected_gw_3.where(~star, 3.0),
                        projected_points_total=rows.projected_points_total.where(~star, 18.0))
 
 
@@ -305,3 +307,11 @@ def test_a_player_without_a_price_stays_and_the_rest_still_gets_advice():
 def test_cli_and_dashboard_text_for_a_player_without_a_price(monkeypatch, capsys):
     out = run_cli(monkeypatch, capsys, "--squad", ",".join(map(str, squad_with_unpriced())), "--details")
     assert "Unpriced" in out and "Price unavailable" in out
+
+
+def test_why_line_shows_each_match_with_its_points():
+    r = pd.Series({**player(STAR, "Forward", "XFW", total=12.0),
+                   "projected_gw_1": 8.0, "projected_gw_2": 0.0, "projected_gw_3": 4.0})
+    fixtures = {("XFW", 15): ["ARS (H)", "CHE (A)"], ("XFW", 17): ["EVE (A)"]}    # double, blank, single
+    line = service.why_line(r, [15, 16, 17], fixtures)
+    assert line.endswith("next: ARS (H) + CHE (A) 8.0, no match, EVE (A) 4.0")

@@ -76,7 +76,7 @@ Example: bought at £10.0m, now £11.0m, sells for £10.5m. Bought at £7.0m, no
 `advisor/decide.py`:
 
 1. The squad must be valid: 2 GK, 5 DEF, 5 MID, 3 FWD, max 3 per club.
-2. The squad's value is its best starting eleven plus 15% of the bench (bench players only score when a starter misses out).
+2. The squad's value is its best starting eleven plus 15% of the bench (bench players only score when a starter misses out), worked out for each gameweek separately, because the manager picks a new eleven every week, and then added up. A player with one great fixture counts as a starter that week.
 3. For each of the 15 players, the 5 best affordable players in the same position are tried (with Bench Boost, every affordable one, because a cheap player with one big fixture can be the best move). The gain is the squad value after the swap minus before.
 4. The biggest gain is used if it's at least 1.5 points with a free transfer, or at least 6 with a −4 hit (4 for the hit, plus 2 because projections are never exact). With more free transfers, the search runs again on the new squad and bank, up to the number of free transfers, which is worked out from the manager's transfer history.
 5. Chips change what a squad is worth, not the search: with a Free Hit only the next gameweek counts (the team is only kept one week), and with Bench Boost the bench counts fully that week.

@@ -9,6 +9,9 @@ How a swap is valued:
 - Only the starting 11 score points in FPL. So a squad is valued as its best XI
   (1 GK, at least 3 DEF, 2 MID, 1 FWD, 11 players) plus a small share of the bench
   (BENCH_WEIGHT, for substitutions when a starter misses a match).
+- A manager picks a new XI every gameweek (4 defenders one week, 3 the next), so each gameweek of the
+  horizon is valued with its own best XI, and the weeks are added up. A player with one great fixture
+  counts as a starter in that week, even if his 3-week total would leave him on the bench.
 - gain = squad value after the swap - squad value before. Upgrading a bench player
   is therefore worth much less than upgrading a starter.
 
@@ -27,6 +30,7 @@ Chips change what a squad is worth (the swap search itself stays the same):
 - Bench Boost: in the next gameweek all 15 players score, so the bench counts fully for that week;
   the two weeks after are valued as usual. Every affordable candidate is tried, not only the top 5.
 """
+import re
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -84,6 +88,7 @@ class Decision:
 def best_xi(points: pd.Series, positions: pd.Series) -> list:
     """The 11 squad players with the most projected points, in a legal formation."""
     order = points.sort_values(ascending=False).index
+    positions = positions.to_dict()                          # plain lookups: this runs thousands of times
     gk = [p for p in order if positions[p] == "Goalkeeper"][:1]
     outfield = [p for p in order if positions[p] != "Goalkeeper"]
     xi = []
@@ -93,24 +98,52 @@ def best_xi(points: pd.Series, positions: pd.Series) -> list:
     return gk + xi
 
 
+def _week_columns(c: pd.DataFrame) -> list:
+    """projected_gw_1, projected_gw_2, ... in horizon order."""
+    cols = [col for col in c.columns if re.fullmatch(r"projected_gw_\d+", col)]
+    return sorted(cols, key=lambda col: int(col.rsplit("_", 1)[1]))
+
+
+def _value_cols(c: pd.DataFrame) -> list:
+    return [col for col in c.columns if re.fullmatch(r"value_w\d+", col)]
+
+
 def value_columns(c: pd.DataFrame, chip: str | None) -> pd.DataFrame:
-    """Adds the points the valuation uses: value_pts (best XI + bench share) and full_pts (all 15 count)."""
+    """Adds the points the valuation uses: one column per gameweek (value_w1, value_w2, ...), each valued
+    with its own best XI + bench share, and full_pts (points where all 15 count: a Bench Boost week)."""
     chip = (chip or "").lower()
     total = c.projected_points_total.fillna(0)
-    week1 = c.projected_gw_1.fillna(0) if "projected_gw_1" in c else total * 0
-    if chip == "freehit":
-        return c.assign(value_pts=week1, full_pts=0.0)
-    if chip == "bboost":
-        return c.assign(value_pts=(total - week1).clip(lower=0), full_pts=week1)
-    return c.assign(value_pts=total, full_pts=0.0)
+    weeks = [c[col].fillna(0) for col in _week_columns(c)]
+    if not weeks:
+        weeks = [total * 0]                      # next week unknown: value the total as one block
+    rest = (total - sum(weeks)).clip(lower=0)    # points of gameweeks without their own column, if any
+    if (rest > 1e-9).any():
+        weeks.append(rest)
+    if chip == "freehit":                        # a one-week squad: only the next gameweek counts
+        weeks, full = weeks[:1], 0.0
+    elif chip == "bboost":                       # next week all 15 score; the weeks after as usual
+        weeks, full = weeks[1:], weeks[0]
+    else:
+        full = 0.0
+    c = c.drop(columns=_value_cols(c))
+    return c.assign(full_pts=full, **{f"value_w{i}": w for i, w in enumerate(weeks, 1)})
 
 
 def squad_value(c: pd.DataFrame, squad: list) -> float:
-    if "value_pts" not in c:
+    """Sum over the gameweeks of (that week's best XI + BENCH_WEIGHT x that week's bench), plus full_pts."""
+    if "full_pts" not in c:
         c = value_columns(c, None)
-    pts = c.loc[squad, "value_pts"]
-    xi = best_xi(pts, c.loc[squad, "position"])
-    return c.loc[squad, "full_pts"].sum() + pts[xi].sum() + BENCH_WEIGHT * pts.drop(xi).sum()
+    cols = _value_cols(c)
+    rows = c.loc[squad, ["position", "full_pts", *cols]]
+    value = rows.full_pts.sum()
+    for col in cols:
+        pts = rows[col]
+        xi = set(best_xi(pts, rows.position))
+        week = pts.to_dict()
+        starters = sum(v for p, v in week.items() if p in xi)
+        bench = sum(v for p, v in week.items() if p not in xi)
+        value += starters + BENCH_WEIGHT * bench
+    return value
 
 
 def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int, tried: int | None = REPLACEMENTS_TRIED) -> list:
@@ -133,7 +166,7 @@ def _all_best_swaps(c: pd.DataFrame, squad: list, selling: dict, bank: int, trie
         counts_after = pool.team.map(team_counts).astype(float).fillna(0) - (pool.team == out.team).astype(int)
         pool = pool[counts_after < 3]
         best = None
-        ranked = (pool.value_pts + pool.full_pts).sort_values(ascending=False).index
+        ranked = (pool[_value_cols(c)].sum(axis=1) + pool.full_pts).sort_values(ascending=False).index
         for rid in (ranked if tried is None else ranked[:tried]):
             gain = squad_value(c, [rid if p == out_id else p for p in squad]) - base
             if best is None or gain > best[1]:

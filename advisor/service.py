@@ -228,11 +228,20 @@ def load_freshness(now: datetime):
 
 
 def why_line(r, gws: list, fixtures: dict) -> str:
-    """The incoming player's 3 biggest sources of points, then his next opponents."""
+    """The incoming player's 3 biggest sources of points, then each coming gameweek: the opponent, home (H)
+    or away (A), and his projected points for that gameweek, e.g. 'next: ARS (H) 4.7, CHE (A) 2.1'.
+    A double gameweek shows both opponents with one total ('ARS (H) + CHE (A) 8.1')."""
     top = sorted(((r[c], name) for c, name in ROUTES.items()), reverse=True)[:3]
-    opponents = [", ".join(fixtures.get((r.team, gw), ["no match"])) for gw in gws]
+    games = []
+    for i, gw in enumerate(gws, 1):
+        opponents = fixtures.get((r.team, gw))
+        if not opponents:
+            games.append("no match")
+            continue
+        pts = r.get(f"projected_gw_{i}")
+        games.append(" + ".join(opponents) + ("" if pts is None or pd.isna(pts) else f" {pts:.1f}"))
     return (" · ".join(f"{name} {pts:.1f}" for pts, name in top)
-            + "  ·  next: " + ", ".join(opponents))
+            + "  ·  next: " + ", ".join(games))
 
 
 def chip_plan(cands, by_id, ids, squad_after, selling, bank, free_transfers, chosen, available, gws, swaps):

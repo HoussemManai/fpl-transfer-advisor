@@ -108,7 +108,7 @@ The clean sheet chance uses the usual Poisson assumption: a team expected to con
 
 The selling price follows the FPL rule: you keep half of any price rise, rounded down, and lose all of a drop. The price paid comes from the transfer history, or from the season-start price for players owned since the start.
 
-For each player in the squad, the five best players in the same position that the manager can afford are tried, keeping the limit of three per club. Only the starting eleven score, so the squad is valued as its best XI (one keeper, at least three defenders, two midfielders and one forward) plus 15% of the bench. The gain of a swap is how much that value goes up. Replacing someone who sits on the bench is therefore worth a lot less than replacing a starter.
+For each player in the squad, the five best players in the same position that the manager can afford are tried, keeping the limit of three per club. Only the starting eleven score, so the squad is valued as its best XI (one keeper, at least three defenders, two midfielders and one forward) plus 15% of the bench. A manager picks a new XI every gameweek, so each of the 3 gameweeks gets its own best XI (four defenders one week, three the next), and the three weeks are added up. The gain of a swap is how much that value goes up. Replacing someone who sits on the bench is therefore worth a lot less than replacing a starter.
 
 The rules from the Week 1 plan then decide:
 

@@ -72,17 +72,17 @@ Then open http://localhost:8080 (only reachable from this computer) and switch o
 ## Example
 
 ```
-RECOMMENDATION FOR THE GW15 DEADLINE
-  Transfer:  Rogers → Gibbs-White  (free transfer, +7.0 pts over the next 3 gameweeks)
-             why: goals 7.7 · bonus 2.3 · assists 2.1  ·  next: SUN (A), EVE (H), MUN (A)
-  Captain:   Barnes
-  Chips:     Keep Triple Captain: your captain projects 6.4 pts in GW15 (worth playing from about 9, e.g. a double gameweek).
+RECOMMENDATION FOR THE GW16 DEADLINE
+  Transfer:  Tavernier → Gibbs-White  (free transfer, +3.2 pts over the next 3 gameweeks)
+             why: goals 7.5 · bonus 2.3 · assists 2.1  ·  next: EVE (H) 6.3, MUN (A) 6.5, NEW (A) 5.3
+  Captain:   Gibbs-White (vice Barnes)
+  Chips:     Keep Triple Captain: your captain projects 6.3 pts in GW16 (worth playing from about 9, e.g. a double gameweek).
 ```
 
 ## How it works, in short
 
 - **Projections** (dbt): recent form per 90 minutes, weighted towards the last few games, adjusted for each opponent's xG and turned into FPL points with the official scoring rules, for the next 3 gameweeks.
-- **Verdict**: a transfer is suggested when it adds at least 1.5 points to your best XI (6 if it costs a −4 hit). Free transfers are worked out from your transfer history.
+- **Verdict**: a transfer is suggested when it adds at least 1.5 points to your team (6 if it costs a −4 hit). The team is valued week by week, with a new best XI each gameweek, as a manager would pick it. Free transfers are worked out from your transfer history.
 
 ## Data quality and volume
 

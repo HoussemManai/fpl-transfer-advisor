@@ -108,6 +108,18 @@ def test_bench_upgrade_counts_little():
     assert d.best_per_position["Goalkeeper"].gain == pytest.approx(0.9)
 
 
+def test_each_gameweek_gets_its_own_xi():
+    # a defender with one big week (9 points next week, nothing after): his 3-week total (9) is below every
+    # squad defender (10), so with one XI for all 3 weeks he would only sit on the bench. But a manager picks
+    # a new XI every week: next week he starts instead of a defender projecting 3, the week after he sits out.
+    c = make({101: {"projected_points_total": 9.0, "projected_gw_1": 9.0}})
+    d = decide(c, SQUAD, SELL, 0, free_transfers=1)
+    assert d.verdict == "TRANSFER" and d.swaps[0].in_id == 101
+    # +6 next week as a starter (9 instead of 3), minus the bench share of the 7 points the sold defender
+    # had in the later weeks: 6 - 0.15 x 7 = 4.95
+    assert d.swaps[0].gain == pytest.approx(4.95)
+
+
 def test_best_xi_keeps_a_legal_formation():
     pos = pd.Series(dict(zip(SQUAD, POSITIONS)))
     pts = pd.Series({p: {"Goalkeeper": 5, "Defender": 20, "Midfielder": 15, "Forward": 1}[pos[p]] for p in SQUAD})
@@ -138,7 +150,9 @@ def test_free_hit_only_counts_the_next_gameweek():
 
 def test_bench_boost_counts_the_bench_fully_next_week():
     # a backup goalkeeper upgrade: worth little normally, fully worth it in a Bench Boost week
-    c = make({2: {"projected_points_total": 3.0, "projected_gw_1": 0.0},
+    # (the starter is better next week, 7 against 6, so the new keeper would stay on the bench)
+    c = make({1: {"projected_points_total": 10.0, "projected_gw_1": 7.0},
+              2: {"projected_points_total": 3.0, "projected_gw_1": 0.0},
               100: {"projected_points_total": 6.0, "projected_gw_1": 6.0}})
     normal = decide(c, SQUAD, SELL, 0, free_transfers=1)
     boost = decide(c, SQUAD, SELL, 0, free_transfers=1, chip="bboost")
